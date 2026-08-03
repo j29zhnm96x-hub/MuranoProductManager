@@ -8871,7 +8871,7 @@ function generateInterniAkt(year) {
       
       <div style="text-align:center;margin:16px 40px;">
         <strong>VI.</strong><br>
-        Ra\u010Dune izdaju: Emina Miani OIB: 14638217565 pod oznakom &bdquo;EM&rdquo;, Alen Miani OIB: 13264858727 pod oznakom &bdquo;AM&rdquo;, Nila Miani OIB: 81376377171 pod oznakom &bdquo;NM&rdquo;
+        Ra\u010Dune izdaju: Emina Miani OIB: 14638217565 pod oznakom &bdquo;EM&rdquo;, Alen Miani OIB: 13264858727 pod oznakom &bdquo;AM&rdquo;, Nila Miani OIB: 81376377171 pod oznakom &bdquo;NM&rdquo;, Narayan Miani OIB: 81567471376 pod oznakom &bdquo;NAM&rdquo;
       </div>
       
       <div style="text-align:center;margin:16px 40px;">
