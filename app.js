@@ -10,7 +10,7 @@
 })();
 
 // ── App version (shown in Settings) ───────────────────────────
-const APP_VERSION = 'V1.01';
+const APP_VERSION = 'V1.02';
 
 // ── Translation System ──────────────────────────────────────────
 const LANG = {
