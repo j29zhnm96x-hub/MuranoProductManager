@@ -9,6 +9,9 @@
   }
 })();
 
+// ── App version (shown in Settings) ───────────────────────────
+const APP_VERSION = 'V1.01';
+
 // ── Translation System ──────────────────────────────────────────
 const LANG = {
   hr: {
@@ -3008,6 +3011,12 @@ function openSettings() {
   undoRow.appendChild(undoTrack);
   undoRow.appendChild(undoLabel);
   wrap.appendChild(undoRow);
+
+  // ── App version ─────────────────────────────────────────────
+  const verGroup = document.createElement('div');
+  verGroup.style.cssText = 'padding:8px 0 0 0;margin-top:6px;border-top:1px solid #e5e7eb;';
+  verGroup.innerHTML = `<div style="font-size:12px;color:#6b7280;text-align:center;">Verzija aplikacije: <strong style="color:#374151;">${APP_VERSION}</strong></div>`;
+  wrap.appendChild(verGroup);
 
   // ── Open modal ─────────────────────────────────────────────
   openModal({
@@ -6068,11 +6077,23 @@ function getProductTransferCategoryInfo(productId) {
 }
 
 function transferFromWarehouse() {
+  const body = buildTransferCategoryPicker();
+  openModal({
+    title: 'Prijenos u prodaju',
+    headerIcon: { symbol: '\uD83D\uDCE6', color: 'blue' },
+    body,
+    actions: [{ label: __('Cancel'), tone: 'secondary' }]
+  });
+}
+
+// Builds the category picker body used by "Prijenos iz skladišta".
+// Separated so the picker can be re-rendered inside an already-open modal.
+function buildTransferCategoryPicker() {
   const body = document.createElement('div');
   body.style.cssText = 'display:grid;gap:4px;';
 
   const rootFolder = appState.folders['root'];
-  if (!rootFolder) { showToast('Nema mapa'); return; }
+  if (!rootFolder) { showToast('Nema mapa'); return body; }
 
   function calcAvailable(categoryName, productIds) {
     let totalQty = 0;
@@ -6195,12 +6216,7 @@ function transferFromWarehouse() {
     body.innerHTML = '<div style="text-align:center;color:#9ca3af;padding:20px;">Nema cjenovnih kategorija za prijenos</div>';
   }
 
-  openModal({
-    title: 'Prijenos u prodaju',
-    headerIcon: { symbol: '\uD83D\uDCE6', color: 'blue' },
-    body,
-    actions: [{ label: __('Cancel'), tone: 'secondary' }]
-  });
+  return body;
 }
 
 function openTransferQtyModalForCategory(catName, available) {
@@ -6266,8 +6282,8 @@ function openTransferQtyModalForCategory(catName, available) {
         saveStateDebounced();
         renderAll();
         renderShopInventory();
-        closeModal();
-        showToast(`Preneseno ${qty} kom: ${catName}`);
+        // Keep modal open, show the pending list with continue + confirm options
+        showTransferPendingReview();
       }},
       { label: __('Cancel'), tone: 'secondary' }
     ]
@@ -6295,8 +6311,56 @@ function openTransferQtyModalForCategory(catName, available) {
 let _transferCatId = ''; // Selected category for current transfer
 let _transferSavedBody = null; // Saved transfer modal state
 
+// After an item is added, replace the open modal with a summary of pending
+// transfers and let the user continue adding or confirm everything at once.
+function showTransferPendingReview() {
+  const pending = appState.pendingTransfers || [];
+  const body = document.createElement('div');
+  body.style.cssText = 'display:grid;gap:10px;max-width:420px;';
+
+  const totalQty = pending.reduce((s, p) => s + p.qty, 0);
+  const totalValue = pending.reduce((s, p) => s + p.qty * (extractPriceFromName(p.shopCategory) || 0), 0);
+
+  const summary = document.createElement('div');
+  summary.style.cssText = 'background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:8px 10px;font-size:13px;color:#166534;';
+  summary.innerHTML = `<strong>${pending.length}</strong> stavki · <strong>${totalQty} kom</strong> · ${formatCurrency(totalValue)}`;
+  body.appendChild(summary);
+
+  // Group pending by category for a compact list
+  const groups = {};
+  for (const p of pending) {
+    const key = p.shopCategory || 'Nepoznato';
+    if (!groups[key]) groups[key] = { catName: key, qty: 0 };
+    groups[key].qty += p.qty;
+  }
+  for (const g of Object.values(groups)) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:8px 10px;background:#ffffff;border:1px solid #e5e7eb;border-radius:8px;font-size:13px;';
+    row.innerHTML = `
+      <span style="flex:1;font-weight:600;color:#374151;">${escapeHtml(g.catName)}</span>
+      <span style="color:#c2410c;font-weight:700;">${g.qty} kom</span>
+    `;
+    body.appendChild(row);
+  }
+
+  const hint = document.createElement('div');
+  hint.style.cssText = 'font-size:12px;color:#6b7280;text-align:center;padding:2px 0;';
+  hint.textContent = 'Mo\u017Eete dodati jo\u0161 proizvoda ili potvrditi sve odjednom.';
+  body.appendChild(hint);
+
+  openModal({
+    title: '\u010CEka potvrdu',
+    headerIcon: { symbol: '\uD83D\uDCE6', color: 'blue' },
+    body,
+    actions: [
+      { label: 'Dodaj jo\u0161 proizvoda', onClick: () => { transferFromWarehouse(); } },
+      { label: 'Potvrdi sve', onClick: () => { masterConfirm(); } },
+      { label: __('Cancel'), tone: 'secondary' }
+    ]
+  });
+}
+
 function openTransferCategoryPicker(productId) {
-  const modalBody = document.getElementById('modal-body');
   const modalActions = document.getElementById('modal-actions');
   const titleEl = document.getElementById('modal-title');
   if (!modalBody) return;
@@ -6541,13 +6605,13 @@ function openTransferQtyModal(productId) {
         saveStateDebounced();
         renderAll();
         renderShopInventory();
-        showToast(`Preneseno ${qty} kom: ${p.name}`);
-        closeModal();
+        // Keep modal open, show the pending list with continue + confirm options
+        showTransferPendingReview();
       }},
       { label: __('Cancel'), tone: 'secondary' }
     ]
   });
-  
+
   setTimeout(() => {
     const input = document.getElementById('transfer-qty');
     if (input) {
