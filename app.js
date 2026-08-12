@@ -6326,26 +6326,45 @@ function showTransferPendingReview() {
   summary.innerHTML = `<strong>${pending.length}</strong> stavki · <strong>${totalQty} kom</strong> · ${formatCurrency(totalValue)}`;
   body.appendChild(summary);
 
-  // Group pending by category for a compact list
-  const groups = {};
-  for (const p of pending) {
-    const key = p.shopCategory || 'Nepoznato';
-    if (!groups[key]) groups[key] = { catName: key, qty: 0 };
-    groups[key].qty += p.qty;
-  }
-  for (const g of Object.values(groups)) {
+  // Each pending entry is its own row with edit + remove actions
+  pending.forEach((p, idx) => {
     const row = document.createElement('div');
     row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:8px 10px;background:#ffffff;border:1px solid #e5e7eb;border-radius:8px;font-size:13px;';
     row.innerHTML = `
-      <span style="flex:1;font-weight:600;color:#374151;">${escapeHtml(g.catName)}</span>
-      <span style="color:#c2410c;font-weight:700;">${g.qty} kom</span>
+      <span style="flex:1;font-weight:600;color:#374151;">${escapeHtml(p.shopCategory || 'Nepoznato')}</span>
+      <span style="color:#c2410c;font-weight:700;">${p.qty} kom</span>
     `;
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.textContent = '\u270F\uFE0F';
+    editBtn.title = 'Uredi koli\u010Dinu';
+    editBtn.style.cssText = 'padding:2px 6px;border:none;border-radius:4px;background:transparent;color:#0ea5e9;font-size:14px;cursor:pointer;';
+    editBtn.addEventListener('click', () => editPendingTransfer(idx, () => showTransferPendingReview()));
+    row.appendChild(editBtn);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = '\uD83D\uDDD1\uFE0F';
+    delBtn.title = 'Ukloni stavku';
+    delBtn.style.cssText = 'padding:2px 6px;border:none;border-radius:4px;background:transparent;color:#ef4444;font-size:14px;cursor:pointer;';
+    delBtn.addEventListener('click', () => {
+      pending.splice(idx, 1);
+      saveStateDebounced();
+      renderAll();
+      renderShopInventory();
+      if (pending.length === 0) {
+        closeModal();
+        showToast('Sve stavke uklonjene');
+      } else {
+        showTransferPendingReview();
+      }
+    });
+    row.appendChild(delBtn);
     body.appendChild(row);
-  }
+  });
 
   const hint = document.createElement('div');
   hint.style.cssText = 'font-size:12px;color:#6b7280;text-align:center;padding:2px 0;';
-  hint.textContent = 'Mo\u017Eete dodati jo\u0161 proizvoda ili potvrditi sve odjednom.';
+  hint.textContent = 'Mo\u017Eete urediti koli\u010Dine, dodati jo\u0161 proizvoda ili potvrditi sve odjednom.';
   body.appendChild(hint);
 
   openModal({
@@ -6828,12 +6847,12 @@ function declineAll() {
   });
 }
 
-function editPendingTransfer(idx) {
+function editPendingTransfer(idx, afterSave) {
   const pending = appState.pendingTransfers || [];
   if (idx < 0 || idx >= pending.length) return;
   const item = pending[idx];
   const prod = appState.products[item.productId];
-  const name = prod?.name || '?';
+  const name = prod?.name || item.shopCategory || '?';
   
   const body = document.createElement('div');
   body.style.cssText = 'display:grid;gap:12px;';
@@ -6858,8 +6877,10 @@ function editPendingTransfer(idx) {
         item.qty = newQty;
         closeModal();
         saveStateDebounced();
+        renderAll();
         renderShopInventory();
         showToast('Koli\u010Dina a\u017Eurirana');
+        if (typeof afterSave === 'function') afterSave();
       }},
       { label: __('Cancel'), tone: 'secondary' }
     ]
