@@ -601,14 +601,14 @@ function renderPriorityGraph() {
   Murano Product Manager
   - IndexedDB for persistence
   - Offline-first with Service Worker
-  - Optional Supabase storage sync
+  - Optional Cloudflare R2 storage sync
 */
 
 // ---------------------------- Config ----------------------------
-const ENABLE_CLOUD = true; // Toggle to true to enable Supabase sync
-const SUPABASE_URL = 'https://drfyrustkimutpfmxzag.supabase.co';
-const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRyZnlydXN0a2ltdXRwZm14emFnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjA2MDEyMjgsImV4cCI6MjA3NjE3NzIyOH0.y-gbZmtpuvGocS8i2w9U9vMo9kOwN59NGEM4m3JwsmA';
-const BUCKET = 'saves';
+const ENABLE_CLOUD = true; // Toggle to true to enable cloud sync
+// Cloudflare Worker sync API (source: cloudflare/sync-worker/).
+// TODO: replace with the deployed workers.dev URL once the sync Worker is deployed.
+const CLOUD_API_URL = 'https://CHANGE-ME.workers.dev';
 const FILE_PATH = 'save.json';
 const BACKUP_PREFIX = 'backups/';
 
@@ -675,6 +675,63 @@ async function sha256(text) {
   return arr.map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+// ---------------------------- Cloud auth key (Cloudflare Worker) ----------------------------
+const CLOUD_KEY_SESSION_KEY = 'murano_cloud_key';
+const CLOUD_KEY_SALT = 'murano-sync-v1';
+const CLOUD_KEY_ITERATIONS = 150000;
+
+// PBKDF2-SHA-256(password) -> 32-byte hex key accepted by the sync Worker.
+async function deriveCloudKey(password) {
+  const enc = new TextEncoder();
+  const baseKey = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: enc.encode(CLOUD_KEY_SALT), iterations: CLOUD_KEY_ITERATIONS, hash: 'SHA-256' },
+    baseKey,
+    32 * 8
+  );
+  return Array.from(new Uint8Array(bits)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function cloudKey() {
+  try { return sessionStorage.getItem(CLOUD_KEY_SESSION_KEY) || ''; } catch { return ''; }
+}
+function setCloudKey(key) {
+  try { sessionStorage.setItem(CLOUD_KEY_SESSION_KEY, key); } catch {}
+}
+
+async function cloudFetch(pathAndQuery, opts = {}) {
+  const key = cloudKey();
+  if (!key) throw new Error('cloud auth key missing');
+  const headers = { ...(opts.headers || {}), 'x-murano-key': key };
+  return fetch(`${CLOUD_API_URL}${pathAndQuery}`, { ...opts, headers });
+}
+
+async function getCloudAuthStatus() {
+  const res = await fetch(`${CLOUD_API_URL}/auth/status`);
+  if (!res.ok) throw new Error(`Cloud auth status failed (${res.status})`);
+  const data = await res.json();
+  return Boolean(data && data.initialized);
+}
+
+async function verifyCloudKey(key) {
+  const res = await fetch(`${CLOUD_API_URL}/list`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-murano-key': key },
+    body: JSON.stringify({ prefix: BACKUP_PREFIX, limit: 1, offset: 0 })
+  });
+  if (res.status === 401) return false;
+  if (!res.ok) throw new Error(`Cloud auth check failed (${res.status})`);
+  return true;
+}
+
+async function initCloudAuth(key) {
+  return fetch(`${CLOUD_API_URL}/auth/init`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key })
+  });
+}
+
 function getAuthHash() {
   // Check cloud-synced state first, then local fallback
   if (appState?.settings?.passwordHash) return appState.settings.passwordHash;
@@ -687,8 +744,11 @@ function getAuthHash() {
 }
 function setAuthHash(hash) {
   localStorage.setItem(AUTH_HASH_KEY, hash);
-  if (appState) { appState.settings = appState.settings || {}; appState.settings.passwordHash = hash; }
-  saveStateDebounced();
+  if (appState) {
+    appState.settings = appState.settings || {};
+    appState.settings.passwordHash = hash;
+    saveStateDebounced();
+  }
 }
 
 function getAuthAttempts() { return parseInt(localStorage.getItem(AUTH_ATTEMPT_KEY) || '0', 10); }
@@ -974,8 +1034,7 @@ function ensureAuthOverlayElements() {
   
   // Render function - handles both setup and login
   window.renderAuth = async function(mode) {
-    const hash = getAuthHash();
-    const needsSetup = mode === 'setup' || !hash;
+    const needsSetup = mode === 'setup';
     
     title.textContent = needsSetup ? 'Postavi lozinku' : __('Enter Password');
     inp.value = ''; inp.type = 'password'; message.textContent = ''; lockMsg.classList.add('hidden');
@@ -987,8 +1046,27 @@ function ensureAuthOverlayElements() {
       submitBtn.onclick = async () => {
         const pwd = inp.value;
         if (pwd.length < AUTH_MIN_LENGTH) { message.textContent = 'Lozinka mora imati najmanje 8 znakova'; return; }
-        const h = await sha256(pwd);
-        setAuthHash(h); setAuthAttempts(0); setSessionActive(); ov.classList.add('hidden');
+        try {
+          submitBtn.disabled = true;
+          const h = await sha256(pwd);
+          const key = await deriveCloudKey(pwd);
+          const res = await initCloudAuth(key);
+          if (res.status === 409) {
+            message.textContent = 'Cloud sync je već inicijaliziran. Prijavite se postojećom lozinkom.';
+            await window.renderAuth('login');
+            return;
+          }
+          if (!res.ok) {
+            const details = await res.text().catch(() => '');
+            throw new Error(`cloud init failed (${res.status}) ${details}`.trim());
+          }
+          setCloudKey(key);
+          setAuthHash(h); setAuthAttempts(0); setSessionActive(); ov.classList.add('hidden');
+        } catch (e) {
+          message.textContent = 'Greška: ' + (e.message || 'cloud init failed');
+        } finally {
+          submitBtn.disabled = false;
+        }
       };
     } else {
       inp.placeholder = '••••••••';
@@ -1011,7 +1089,12 @@ function ensureAuthOverlayElements() {
           }
           const pwd = inp.value; inp.value = '';
           const h = await sha256(pwd);
-          if (h === getAuthHash()) {
+          const key = await deriveCloudKey(pwd);
+          const cloudOk = await verifyCloudKey(key);
+          if (cloudOk) {
+            // The Worker holds the authoritative password hash; refresh a stale local hash.
+            if (getAuthHash() !== h) setAuthHash(h);
+            setCloudKey(key);
             setAuthAttempts(0); setSessionActive(); ov.classList.add('hidden'); message.textContent = '';
           } else {
             const attempts = getAuthAttempts() + 1;
@@ -1035,11 +1118,10 @@ function ensureAuthOverlayElements() {
   };
 }
 
-async function ensureAuthenticated() {
+async function ensureAuthenticated(cloudInitialized = true) {
   ensureAuthOverlayElements();
-  if (isSessionActive()) return;
-  const hash = getAuthHash();
-  await window.renderAuth(hash ? 'login' : 'setup');
+  if (isSessionActive() && cloudKey()) return;
+  await window.renderAuth(cloudInitialized ? 'login' : 'setup');
   
   // Wait for auth to complete
   return new Promise(resolve => {
@@ -1684,20 +1766,11 @@ function clearAllCookies() {
   } catch {}
 }
 
-function storageHeaders(extra = {}) {
-  return {
-    Authorization: `Bearer ${SUPABASE_KEY}`,
-    apikey: SUPABASE_KEY,
-    ...extra,
-  };
-}
-
 async function listCloudBackups() {
   if (!ENABLE_CLOUD) return [];
-  const url = `${SUPABASE_URL}/storage/v1/object/list/${BUCKET}`;
-  const res = await fetch(url, {
+  const res = await cloudFetch('/list', {
     method: 'POST',
-    headers: storageHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ prefix: BACKUP_PREFIX, limit: 100, offset: 0, sortBy: { column: 'updated_at', order: 'desc' } })
   });
   if (!res.ok) return [];
@@ -1706,8 +1779,7 @@ async function listCloudBackups() {
 }
 
 async function downloadBackupObject(name) {
-  const url = `${SUPABASE_URL}/storage/v1/object/${BUCKET}/${BACKUP_PREFIX}${encodeURIComponent(name)}`;
-  const res = await fetch(url, { headers: storageHeaders() });
+  const res = await cloudFetch(`/object?name=${encodeURIComponent(BACKUP_PREFIX + name)}`);
   if (!res.ok) throw new Error('Backup download failed');
   return await res.json();
 }
@@ -1738,16 +1810,17 @@ async function loadLatestCloudBackup() {
 }
 
 async function uploadBackupToCloud(forceUpload = false) {
-  if (!ENABLE_CLOUD || !navigator.onLine) { return; }
+  if (!ENABLE_CLOUD) { return; }
+  // Offline edits must fail so the save queue retries instead of marking them synced.
+  if (!navigator.onLine) { throw new Error('No network connection'); }
   try {
     setSyncStatus('syncing');
     const ts = formatTs(Date.now());
     const fileName = `save_${ts}_${CLIENT_ID}.json`;
     const path = `${BACKUP_PREFIX}${fileName}`;
-    const url = `${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`;
-    const res = await fetch(url, {
+    const res = await cloudFetch(`/object?name=${encodeURIComponent(path)}`, {
       method: 'PUT',
-      headers: storageHeaders({ 'Content-Type': 'application/json', 'x-upsert': 'true' }),
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(appState)
     });
     if (!res.ok) {
@@ -1844,8 +1917,7 @@ async function startRemoteBackupWatcher() {
 }
 
 async function deleteBackupObject(name) {
-  const url = `${SUPABASE_URL}/storage/v1/object/${BUCKET}/${BACKUP_PREFIX}${encodeURIComponent(name)}`;
-  const res = await fetch(url, { method: 'DELETE', headers: storageHeaders() });
+  const res = await cloudFetch(`/object?name=${encodeURIComponent(BACKUP_PREFIX + name)}`, { method: 'DELETE' });
   if (!res.ok) {
     const msg = await res.text().catch(() => '');
     throw new Error(`Delete failed (${res.status}) ${msg}`);
@@ -2985,6 +3057,20 @@ function openSettings() {
             if (newPwd.length < AUTH_MIN_LENGTH) { showToast('Nova lozinka mora imati najmanje 8 znakova'); return; }
             if (newPwd !== conPwd) { showToast('Nove lozinke se ne podudaraju'); return; }
             if (await sha256(oldPwd) !== getAuthHash()) { showToast('Stara lozinka nije ispravna'); return; }
+            const newKey = await deriveCloudKey(newPwd);
+            try {
+              const res = await cloudFetch('/auth/key', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ newKey })
+              });
+              if (!res.ok) throw new Error(`key change failed (${res.status})`);
+            } catch (err) {
+              console.warn('Cloud key change failed', err);
+              showToast('Promjena lozinke nije uspjela (cloud). Pokušajte ponovno.');
+              return;
+            }
+            setCloudKey(newKey);
             setAuthHash(await sha256(newPwd));
             setAuthAttempts(0);
             closeModal(); showToast('Lozinka promijenjena');
@@ -5682,7 +5768,7 @@ function importState(file) {
   reader.readAsText(file);
 }
 
-// ---------------------------- Cloud Sync (Supabase Storage) ----------------------------
+// ---------------------------- Cloud Sync (Cloudflare Worker + R2) ----------------------------
 let pendingUpload = false;
 let syncQueued = false;
 
@@ -5701,8 +5787,7 @@ async function downloadFromCloud() {
   if (!ENABLE_CLOUD) return null;
   try {
     setSyncStatus('syncing');
-    const url = `${SUPABASE_URL}/storage/v1/object/${BUCKET}/${FILE_PATH}`;
-    const res = await fetch(url, { headers: { Authorization: `Bearer ${SUPABASE_KEY}` } });
+    const res = await cloudFetch(`/object?name=${encodeURIComponent(FILE_PATH)}`);
     if (!res.ok) { return null; }
     const data = await res.json();
     setSyncStatus('synced');
@@ -5718,11 +5803,9 @@ async function uploadToCloud() {
   pendingUpload = true;
   try {
     setSyncStatus('syncing');
-    const url = `${SUPABASE_URL}/storage/v1/object/${BUCKET}/${FILE_PATH}`;
-    const res = await fetch(url, {
+    const res = await cloudFetch(`/object?name=${encodeURIComponent(FILE_PATH)}`, {
       method: 'PUT',
       headers: {
-        Authorization: `Bearer ${SUPABASE_KEY}`,
         'Content-Type': 'application/json'
       },
       body: JSON.stringify(appState)
@@ -9353,6 +9436,18 @@ document.addEventListener('DOMContentLoaded', async () => {
   } catch {}
   // DB
   try { db = await openDB(); } catch (e) { console.error(e); showToast(__('IndexedDB error')); }
+  // Auth first: the sync Worker requires the cloud key before any backup IO.
+  let cloudInitialized = true;
+  try {
+    cloudInitialized = await getCloudAuthStatus();
+  } catch (e) {
+    console.warn('Cloud auth status failed', e);
+    setSyncStatus('error');
+    openModal({ title: __('Network Required'), headerIcon: { symbol: '\u26A0', color: 'amber' }, size: 'small', body: __('Latest cloud save is required. Please connect to the internet to continue.'), actions: [] });
+    return;
+  }
+  try { await ensureAuthenticated(cloudInitialized); } catch (e) { console.warn('Auth error', e); }
+
   // Remote-first: block until latest cloud backup is loaded
   const overlay0 = document.getElementById('refresh-overlay');
   try { overlay0?.classList.add('show'); } catch {}
@@ -9367,9 +9462,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Ensure all state fields exist (for backward compatibility)
   ensureStateFields();
-  
-  // Auth: wait for password before showing anything
-  try { await ensureAuthenticated(); } catch (e) { console.warn('Auth error', e); }
 
   // UI wiring
   document.getElementById('add-btn').addEventListener('click', () => openAddMenu(currentFolderId));
