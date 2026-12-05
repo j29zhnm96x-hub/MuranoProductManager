@@ -13,7 +13,7 @@ Use this file as the orientation map for the repository. It is intentionally hig
 - Supports priority products for progress-focused production views.
 - Supports independent folders for materials or components that should not count toward main business totals.
 - Supports dynamic component links so producing finished goods can automatically deduct linked component stock.
-- Keeps local browser copies of state and also syncs backups to Supabase Storage for cross-device use.
+- Keeps local browser copies of state and also syncs backups through a Cloudflare Worker (https://murano-sync.j29zhnm96x.workers.dev) backed by a SQLite Durable Object for cross-device use.
 
 ## Runtime Map
 
@@ -41,7 +41,8 @@ Use this file as the orientation map for the repository. It is intentionally hig
 - Folders and products are stored as ID-keyed maps, with a root folder as the top of the hierarchy.
 - Production history, planning settings, and daily progress metadata live in the same overall state object.
 - Local persistence uses IndexedDB for the current state and snapshot history.
-- Cloud persistence uses Supabase Storage JSON backups, not relational database tables.
+- The app is a static site hosted on GitHub Pages; cloud persistence uses JSON backups stored by a Cloudflare Worker (https://murano-sync.j29zhnm96x.workers.dev) backed by a SQLite Durable Object, not relational database tables or public object storage.
+- Backup naming, retention (latest 3), remote-first boot and 30s remote polling are unchanged. The password gate is enforced by the Worker, which validates the app's SHA-256 password hash as the cloud key.
 - The current boot flow is remote-first. Cloud availability and remote backup loading matter to startup behavior.
 - Multi-device behavior depends on backup naming, client identity, remote polling, and automatic application of newer backups.
 

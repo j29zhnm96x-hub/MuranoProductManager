@@ -9,12 +9,12 @@
 1. **IndexedDB** (local browser storage)
    - Primary data store
    - Two object stores: 'data' (current state), 'snapshots' (backups)
-2. **Supabase Storage** (cloud backup)
+2. **Cloudflare Worker + SQLite Durable Object** (cloud backup)
    - Timestamped backup files
    - Automatic sync on changes
    - Multi-device synchronization
 
-**No External Database:** All data stored as JSON in IndexedDB and Supabase Storage.
+**No External Database:** All data stored as JSON in IndexedDB and the Worker's Durable Object store.
 
 ---
 
@@ -176,16 +176,19 @@ if (latest && latest.state) {
 
 ---
 
-## 5. Cloud Sync (Supabase Storage)
+## 5. Cloud Sync (Cloudflare Worker)
 
 ### 5.1 Configuration
 ```js
 const ENABLE_CLOUD = true; // Toggle flag
-const SUPABASE_URL = 'https://drfyrustkimutpfmxzag.supabase.co';
-const SUPABASE_KEY = 'eyJhbGc...'; // Anon key
-const BUCKET = 'saves';
+const CLOUD_API_URL = 'https://murano-sync.j29zhnm96x.workers.dev';
 const BACKUP_PREFIX = 'backups/';
+// Cloud key: sha256(password), sent as x-murano-key and kept per tab in
+// sessionStorage 'murano_cloud_key'.
 ```
+
+The Worker stores objects in a single SQLite Durable Object (`SyncStore`, one
+instance). Its source lives in `cloudflare/sync-worker/`.
 
 ### 5.2 Client ID
 **Purpose:** Identify which device created a backup
@@ -228,9 +231,9 @@ save_YYYY-MM-DD_hh-mm-ss_CLIENT-ID.json
 **Process:**
 1. Check: Online? Cloud enabled?
 2. Generate timestamped filename
-3. PUT request to Supabase Storage
+3. PUT request to the Worker: `/object?name=backups/...`
 4. Path: `backups/save_YYYY-MM-DD_hh-mm-ss_CLIENT-ID.json`
-5. Headers: Authorization Bearer token, Content-Type, x-upsert: true
+5. Headers: x-murano-key (SHA-256 cloud key), Content-Type
 6. Body: JSON.stringify(appState)
 7. On success:
    - Update sync status → green
@@ -246,14 +249,13 @@ async function uploadBackupToCloud(forceUpload = false) {
   const ts = formatTs(Date.now());
   const fileName = `save_${ts}_${CLIENT_ID}.json`;
   const path = `${BACKUP_PREFIX}${fileName}`;
-  const url = `${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`;
+  const url = `${CLOUD_API_URL}/object?name=${encodeURIComponent(path)}`;
   
   const res = await fetch(url, {
     method: 'PUT',
     headers: {
-      Authorization: `Bearer ${SUPABASE_KEY}`,
-      'Content-Type': 'application/json',
-      'x-upsert': 'true'
+      'x-murano-key': cloudKey(),
+      'Content-Type': 'application/json'
     },
     body: JSON.stringify(appState)
   });
@@ -273,7 +275,7 @@ async function uploadBackupToCloud(forceUpload = false) {
 
 **Function:** `listCloudBackups()`
 
-**API Endpoint:** `POST /storage/v1/object/list/{bucket}`
+**API Endpoint:** `POST /list`
 
 **Request Body:**
 ```json
@@ -285,15 +287,13 @@ async function uploadBackupToCloud(forceUpload = false) {
 }
 ```
 
-**Response:** Array of objects
+**Response:** Array of objects, newest first
 ```js
 [
   {
     name: "save_2025-11-04_08-30-15_id-abc.json",
     updated_at: "2025-11-04T08:30:15.123Z",
-    created_at: "2025-11-04T08:30:15.123Z",
-    id: "...",
-    bucket_id: "saves"
+    metadata: { size: 12345 }
   },
   // ... more backups
 ]
@@ -303,14 +303,14 @@ async function uploadBackupToCloud(forceUpload = false) {
 
 **Function:** `downloadBackupObject(name)`
 
-**API Endpoint:** `GET /storage/v1/object/{bucket}/{path}`
+**API Endpoint:** `GET /object?name={path}`
 
 **Process:**
 ```js
 async function downloadBackupObject(name) {
-  const url = `${SUPABASE_URL}/storage/v1/object/${BUCKET}/${BACKUP_PREFIX}${encodeURIComponent(name)}`;
+  const url = `${CLOUD_API_URL}/object?name=${encodeURIComponent(`${BACKUP_PREFIX}${name}`)}`;
   const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${SUPABASE_KEY}` }
+    headers: { 'x-murano-key': cloudKey() }
   });
   if (!res.ok) throw new Error('Download failed');
   return await res.json(); // Returns appState object
@@ -321,7 +321,7 @@ async function downloadBackupObject(name) {
 
 **Function:** `deleteBackupObject(name)`
 
-**API Endpoint:** `DELETE /storage/v1/object/{bucket}/{path}`
+**API Endpoint:** `DELETE /object?name={path}`
 
 **Usage:** Called by pruning system to remove old backups
 
@@ -478,7 +478,7 @@ Detects when another device uploads a newer backup → auto-refreshes current de
 
 **Function:** `startRemoteBackupWatcher()`
 
-**Frequency:** Checks every 1 second
+**Frequency:** Checks every 30 seconds
 
 **Tracked Variables:**
 - `lastUploadedBackupName`: Name of backup we created
@@ -515,7 +515,7 @@ setInterval(async () => {
     // Hide overlay
     document.getElementById('refresh-overlay').classList.remove('show');
   }
-}, 1000);
+}, 30000);
 ```
 
 ### 9.3 Apply Remote Backup
@@ -562,14 +562,15 @@ async function applyRemoteBackupByName(name) {
 
 **On DOMContentLoaded:**
 ```js
-1. Authenticate user (password check)
+1. Authenticate user via the Worker (the SHA-256 cloud key must exist for the tab;
+   no cloud read/write happens before auth succeeds)
 2. Open IndexedDB connection
 3. Read current state from 'data' store
 4. If null → initialize empty state or load sample
-5. Try load latest cloud backup
+5. Try load latest cloud backup (remote-first: newest remote state wins)
 6. Render UI
 7. Start connection checker (every 5s)
-8. Start remote backup watcher (every 1s)
+8. Start remote backup watcher (every 30s)
 9. Try load latest snapshot (if exists)
 ```
 
@@ -780,14 +781,14 @@ function importState(file) {
 
 ### 13.2 Autosave Executes
 1. Creates snapshot in IndexedDB
-2. Uploads backup to Supabase
+2. Uploads backup to the Cloudflare Worker
 3. On success:
    - Clears modified flag
    - Updates sync status → green
 4. Prunes old backups (keeps 3)
 
 ### 13.3 Other Device Uploads
-1. Remote watcher detects new backup (every 1s poll)
+1. Remote watcher detects new backup (every 30s poll)
 2. Compares backup name to last known
 3. If different + not self:
    - Shows "refreshing" overlay
@@ -818,7 +819,7 @@ function importState(file) {
 - Other device detects newer backup → auto-refreshes
 - User loses local unsaved changes
 
-**Mitigation:** 1-second polling keeps devices in sync quickly
+**Mitigation:** 30-second polling keeps devices in sync
 
 ### 14.2 Network Failure During Upload
 **Behavior:**
@@ -840,7 +841,7 @@ function importState(file) {
 - User sees toast: "Failed to save"
 - Data loss risk
 
-**Supabase:**
+**Cloud Worker:**
 - Upload returns 4xx/5xx error
 - Sync status → error
 - Retries on next trigger
@@ -867,7 +868,7 @@ function importState(file) {
 - Prevents storage bloat
 
 ### 15.3 Polling Intervals
-- Remote watcher: 1 second (fast sync)
+- Remote watcher: 30 seconds
 - Connection checker: 5 seconds (reasonable for connection detection)
 
 ### 15.4 Structured Clone
@@ -884,7 +885,7 @@ function importState(file) {
 const ENABLE_CLOUD = true; // Set to false for offline-only mode
 ```
 
-**Effect:** Disables all Supabase API calls, runs purely on IndexedDB
+**Effect:** Disables all Cloudflare Worker API calls, runs purely on IndexedDB
 
 ### 16.2 Backup Retention
 ```js

@@ -1,5 +1,9 @@
 # Changes
 
+## 2026-12-05 - Documentation reflects Cloudflare sync migration
+
+Updated `AGENTS.md`, `docs/03_DATA_SYNC.md` and `docs/04_SETTINGS_AUTH.md` for the live setup: static app on GitHub Pages; cloud sync through the Cloudflare Worker at https://murano-sync.j29zhnm96x.workers.dev backed by a SQLite Durable Object; unchanged backup naming, 3-backup retention, remote-first boot and 30s polling. The password gate is enforced by the Worker using the app's SHA-256 password hash as the cloud key (Supabase anon key and public bucket removed), and password changes call `PUT /auth/key`. No code changes.
+
 ## 2026-12-05 - Cloudflare Sync Replacement (branch `cloudflare-sync`)
 
 ### What

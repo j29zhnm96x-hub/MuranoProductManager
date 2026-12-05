@@ -6,99 +6,33 @@
 ## 1. Authentication System
 
 ### 1.1 Overview
-- **Type:** Password-based (numeric PIN)
-- **Method:** Session storage check
+- **Type:** Password-based (minimum 8 characters)
+- **Local check:** `sha256(password)` compared with `settings.passwordHash` in the app state (localStorage mirror: `murano_auth_hash`)
+- **Cloud check:** the Cloudflare Worker validates the same SHA-256 hash as the cloud key (`x-murano-key` header)
+- **Session:** `sessionStorage.murano_auth_ok` (tab-specific); the cloud key is kept per tab in `sessionStorage.murano_cloud_key`
+- **Brute-force protection:** 5 failed attempts → 60s lockout
 - **Biometrics:** Not implemented
-- **Default Password:** 9277
 
 ### 1.2 Password Encoding
-- **Storage:** Base64-encoded string in code
-- **Purpose:** Light obfuscation (not security)
-- **Encoded:** `ENCODED_PASS = 'OTI3Nw=='` (decodes to '9277')
+- **Storage:** SHA-256 hex hash only — no plaintext password is stored or synced
+- **State:** `settings.passwordHash` (travels with the rest of the synced state)
+- **Local mirror:** `localStorage.murano_auth_hash`
+- **Cloud key:** the same hash, sent to the Worker as `x-murano-key`; the Worker stores its own SHA-256 of that key, never the key itself
 
 **Change Password:**
-```js
-// 1. Open browser console
-// 2. Run: btoa('YOUR_NEW_PASSWORD')
-// 3. Replace ENCODED_PASS value in app.js line 202
-```
-
-**Decode Function:**
-```js
-function decodePassword(encoded) {
-  try {
-    return atob(encoded); // Base64 decode
-  } catch {
-    return '9277'; // Fallback
-  }
-}
-
-const APP_PASSCODE = decodePassword(ENCODED_PASS);
-```
+- Settings verifies the old hash, then calls `PUT /auth/key` with `{ "newKey": sha256(newPassword) }` to rotate the Worker token, then saves the new `settings.passwordHash`.
 
 ### 1.3 Auth Flow
 
 **On App Load:**
-1. Checks `sessionStorage.getItem('murano_auth_ok')`
-2. If `=== '1'` → Authenticated, proceed
-3. If not → Shows auth overlay
+1. If `sessionStorage.murano_auth_ok === '1'`, continue; otherwise show the auth overlay (it cannot be bypassed).
+2. First run (Worker `/auth/status` reports uninitialized): 8+ character password, then `POST /auth/init` with `sha256(password)`.
+3. Login: `sha256(password)` is verified against the Worker via `POST /list`; 401 rejects it, success stores the key in sessionStorage and refreshes a stale local hash.
+4. Cloud operations (list/download/upload/delete) only run after authentication, because the Worker requires the key on every request.
 
-**Auth Overlay:**
-- Full-screen modal (z-index: 9999)
-- Dark background (rgba(0,0,0,0.65))
-- Cannot be closed or bypassed
-
-**Components:**
-- Title: "Enter Password"
-- Error message area (red text)
-- Numeric input (4-character max, password type)
-- Numeric keypad (1-9, 0, Clear buttons)
-- Submit button
-
-**Input Behavior:**
-- Accepts only digits (0-9)
-- Max length: 4 characters
-- Letter-spacing: 4px (for visual spacing)
-- Auto-focus on load
-
-**Keypad:**
-- 3×3 grid for 1-9
-- Bottom row: 0, Clear
-- Click button → appends digit to input
-- Clear button → empties input
-
-**Submit:**
-- Enter key OR Submit button
-- Compares `input.value === APP_PASSCODE`
-- If match:
-  - Sets `sessionStorage.setItem('murano_auth_ok', '1')`
-  - Hides overlay
-  - App continues loading
-- If mismatch:
-  - Shows error: "Incorrect password. Try again."
-  - Clears input
-  - Refocuses input
-  - User can retry unlimited times
-
-```js
-async function ensureAuthenticated() {
-  if (sessionStorage.getItem('murano_auth_ok') === '1') return;
-  
-  // Show auth overlay
-  ensureAuthOverlayElements();
-  document.getElementById('auth-overlay').classList.remove('hidden');
-  
-  // Wait for authentication
-  await new Promise((resolve) => {
-    const watcher = setInterval(() => {
-      if (sessionStorage.getItem('murano_auth_ok') === '1') {
-        clearInterval(watcher);
-        resolve();
-      }
-    }, 200);
-  });
-}
-```
+**Security Improvement Over Supabase:**
+- The Supabase anon key and public bucket are gone; nothing is publicly readable.
+- The Worker requires the SHA-256 cloud key for list, object and key-rotation requests, and stores only a hash of that key.
 
 **Session Persistence:**
 - Stored in sessionStorage (tab-specific)
