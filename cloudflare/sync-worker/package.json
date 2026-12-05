@@ -1,0 +1,9 @@
+{
+  "name": "murano-sync-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "test": "node test/test.js"
+  }
+}

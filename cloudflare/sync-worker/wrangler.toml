@@ -1,0 +1,11 @@
+name = "murano-sync"
+main = "src/index.js"
+compatibility_date = "2025-11-01"
+workers_dev = true
+
+[[r2_buckets]]
+binding = "SAVES_BUCKET"
+bucket_name = "murano-saves"
+
+[vars]
+ALLOWED_ORIGINS = "https://j29zhnm96x-hub.github.io,http://localhost:8080,http://127.0.0.1:8080"
