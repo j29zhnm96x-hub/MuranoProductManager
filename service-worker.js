@@ -1,11 +1,13 @@
 /* Improved offline cache with network-first for app shell */
-const CACHE_NAME = 'app-cache-v34';
+const CACHE_NAME = 'app-cache-v35';
 const ASSETS = [
-  '/',
-  '/index.html',
-  '/styles.css',
-  '/app.js',
-  '/public/sample_save.json'
+  './',
+  './index.html',
+  './styles.css',
+  './app.js',
+  './public/sample_save.json',
+  './assets/MPMLogo180.png',
+  './manifest.json'
 ];
 
 self.addEventListener('install', (event) => {
@@ -25,9 +27,10 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) return; // let the network handle cross-origin requests
   const req = event.request;
   if (req.method !== 'GET') return; // only cache GET
-  const url = new URL(req.url);
   const isAppShell = req.destination === 'document' || url.pathname.endsWith('.html') || url.pathname.endsWith('.js') || url.pathname.endsWith('.css');
   if (isAppShell) {
     // Network-first: always try network, fall back to cache

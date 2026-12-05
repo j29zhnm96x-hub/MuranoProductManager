@@ -1,14 +1,3 @@
-// ── Force cache bust on every load ────────────────────────────
-(function(){
-  // Unregister all service workers and clear all caches
-  if ('caches' in self) {
-    caches.keys().then(keys => keys.forEach(k => caches.delete(k)));
-  }
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.getRegistrations().then(regs => regs.forEach(r => r.unregister()));
-  }
-})();
-
 // ── App version (shown in Settings) ───────────────────────────
 const APP_VERSION = 'V1.02';
 
@@ -1872,7 +1861,7 @@ async function startRemoteBackupWatcher() {
   // Restore last known backup name from storage for better first-check accuracy
   if (!lastAppliedBackupName && lastKnownBackupName) lastAppliedBackupName = lastKnownBackupName;
   if (remotePollTimerId) clearInterval(remotePollTimerId);
-  remotePollTimerId = setInterval(async () => {
+  const tick = async () => {
     if (!navigator.onLine) return;
     try {
       const latestName = await getLatestRemoteBackupName();
@@ -1906,7 +1895,13 @@ async function startRemoteBackupWatcher() {
     } catch (e) {
       // Silent poll failures
     }
-  }, 30000);
+  };
+  remotePollTimerId = setInterval(tick, 30000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      tick().catch(() => {});
+    }
+  });
 }
 
 async function deleteBackupObject(name) {

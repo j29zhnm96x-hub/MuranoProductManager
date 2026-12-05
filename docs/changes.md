@@ -1,5 +1,12 @@
 # Changes
 
+## 2026-12-05 - PWA installability fix
+
+- Removed the `app.js` cache/service-worker self-destruct IIFE so the service worker can persist between loads.
+- Added `manifest.json` (standalone display, 180px icon) plus the iOS Home Screen meta tags.
+- Service worker now registers with a relative scope and relative assets, ignores cross-origin requests, and uses `app-cache-v35`; works on both `https://muranoproductmanager.pages.dev/` and the GitHub Pages subpath.
+- Remote backup polling stays at 30s; the app now also runs the poll tick immediately when it returns to the foreground (iOS suspends background timers).
+
 ## 2026-12-05 - Documentation reflects Cloudflare sync migration
 
 Updated `AGENTS.md`, `docs/03_DATA_SYNC.md` and `docs/04_SETTINGS_AUTH.md` for the live setup: static app on GitHub Pages; cloud sync through the Cloudflare Worker at https://murano-sync.j29zhnm96x.workers.dev backed by a SQLite Durable Object; unchanged backup naming, 3-backup retention, remote-first boot and 30s polling. The password gate is enforced by the Worker using the app's SHA-256 password hash as the cloud key (Supabase anon key and public bucket removed), and password changes call `PUT /auth/key`. No code changes.

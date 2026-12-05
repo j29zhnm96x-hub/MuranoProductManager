@@ -7,10 +7,14 @@
   <link rel="icon" type="image/png" sizes="180x180" href="./assets/MPMLogo180.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/MPMLogo180.png" />
   <meta name="theme-color" content="#0ea5e9" />
+  <link rel="manifest" href="./manifest.json" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Murano PM" />
   <!-- Minimal, responsive CSS -->
   <link rel="stylesheet" href="./styles.css" />
   <!-- App logic -->
-  <script src="./app.js?v=20261205a" defer></script>
+  <script src="./app.js?v=20261205b" defer></script>
 </head>
 <body>
   <!-- Top Bar -->
@@ -302,7 +306,7 @@
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/service-worker.js').then((reg) => {
+        navigator.serviceWorker.register('./service-worker.js', { scope: './' }).then((reg) => {
           reg.addEventListener('updatefound', () => {
             const newSW = reg.installing;
             newSW.addEventListener('statechange', () => {
