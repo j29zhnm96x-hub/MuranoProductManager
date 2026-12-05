@@ -7,7 +7,7 @@ Canonical, code-verified reference for the current app. When this file and older
 - Static single-page PWA for a small family glass business: warehouse/production tracking, shop stock, transfers, season planning, and legally required documents.
 - Daily operational use on desktop and phone; Croatian UI by default with an EN toggle (`app.js:391-410`); currency is EUR.
 - Yearly rhythm: produce before the season, transfer stock to the shop, add on-site production during fairs, record returns of unsold goods, close and archive the season (`app.js:8448-8501`, `8569-8582`).
-- No application server or external database outside the browser; the only backend is the Cloudflare sync Worker.
+- No traditional application server: app logic runs entirely in the browser. The only backend is the Cloudflare sync Worker, which stores JSON backups in Durable Object SQLite.
 
 ## 2. Runtime architecture
 
@@ -24,11 +24,11 @@ Canonical, code-verified reference for the current app. When this file and older
 
 - One in-memory `appState` object is the source of truth. Fields: `folders`, `products`, `productionLog`, `dailyProgress`, `settings`, `companyInfo`, `shopCategories`, `pendingTransfers`, `transferLog`, `onSiteProduction`, `documents`, `returnLog`, `pendingOnSite`, `savedSeasons` (`app.js:1130-1165`, `4583-4594`).
 - Folders are ID-keyed; `root` is the top folder. Each folder has `parentId`, `subfolders`, `products`, `order`, and optional `isIndependent` (`app.js:4587-4589`).
-- Products are ID-keyed: `name`, `price`, `quantity`, `targetQuantity`, `priority`, `warnThreshold`, `imageUrl` (base64 data URL), `note`, `customFields`, `shopCategory`, `isDynamic`, `dynamicLinks` (`app.js:5236`, `2159-2161`, `2369-2410`).
-- Persistence is IndexedDB `productSaveDB` v2: store `data` holds `appState` under key `appState`; store `snapshots` holds `{ id, ts, state }` records (`app.js:604-607`, `4522-4535`, `1950-1975`).
+- Products are ID-keyed: `name`, `price`, `quantity`, `targetQuantity`, `priority`, `warnThreshold`, `imageUrl` (base64 data URL), `note`, `shopCategory`, `isDynamic`, `dynamicLinks` (`app.js:5236`, `2159-2161`, `2369-2410`).
+- Persistence is IndexedDB `productSaveDB` v2: store `data` holds `appState` under key `appState`; store `snapshots` holds records with an auto-incremented `id` plus `ts` and `state` (`app.js:604-607`, `4522-4535`, `1950-1975`).
 - Every mutation calls `saveStateDebounced()`: marks `modified`, sets sync status, waits 500 ms, writes IndexedDB, then enqueues the cloud upload (`app.js:4560-4580`).
 - Save queue is single-flight with unlimited retries: delay `min(1000 × 1.5^attempt, 10000)` ms; after 2 s of failures a blocking modal explains the pending save (`app.js:1504-1592`, `1521-1522`).
-- A snapshot is written on every successful save; there is no snapshot pruning or retention (no delete path exists; `app.js:1542`, `1950-1975`).
+- A snapshot is written on every save-queue attempt, before the cloud upload; there is no snapshot pruning or retention (no delete path exists; `app.js:1542`, `1950-1975`).
 - Import merges by ID (folders/products), de-duplicates history by signature, writes local state, and does not trigger a cloud upload (`app.js:5674-5757`).
 - `beforeunload` warns when `modified` is true (`app.js:9659-9666`).
 
@@ -72,7 +72,7 @@ Canonical, code-verified reference for the current app. When this file and older
 - Search is a header input with a results dropdown (`index.html:29-31`).
 
 ### Products
-- Product page: quantity add/remove with confirmation, price, target, image upload, notes, custom fields, and a low-stock warning icon (`app.js:9944-10057`, `4886-4898`).
+- Product page and editor: quantity add/remove with confirmation, price, target, image upload, notes, and a low-stock warning icon (`app.js:5273-5443`, `9944-10057`, `4886-4898`).
 - Priority products use `priority: true` and need `targetQuantity > 0`; the graph shows progress, can exceed 100%, and is hidden inside independent folders (`app.js:524-588`).
 - The warning threshold is `warnThreshold`; the icon appears when quantity is below it (`app.js:4886-4898`).
 - Dynamic components live in independent folders. When a linked product or folder quantity increases, each link deducts `delta × units` from the component, clamped at zero, and logs `dynamic_deduction` (`app.js:2089-2150`).
@@ -84,7 +84,7 @@ Canonical, code-verified reference for the current app. When this file and older
 - The stats bar shows daily goal, remaining/extra today, days left, total quantity, and total value (`app.js:4680-4730`).
 
 ### Production history
-- Event types: `manual_add`, `manual_remove`, `editor_adjustment`, `dynamic_deduction`, `product_deleted`, `folder_deleted`, `reset_quantity`, `product_duplicated`, `import_state`, `legacy_system_change` (`app.js:3734-3806`).
+- Event types: `manual_add`, `manual_remove`, `editor_adjustment`, `dynamic_deduction`, `transfer_to_shop`, `onsite_production`, `return_from_shop`, `product_deleted`, `folder_deleted`, `reset_quantity`, `product_duplicated`, `import_state`, `legacy_system_change` (`app.js:3734-3806`, `6684-6693`, `7722-7729`, `7931-7939`).
 - The history page supports day/week/month periods, date navigation, compact rows, and expandable details (`app.js:3590-3733`, `3853-4396`).
 - Deleting a history entry also removes linked dynamic deductions where applicable (`app.js:3556`).
 
@@ -99,7 +99,7 @@ Canonical, code-verified reference for the current app. When this file and older
 
 ### Shop page
 - Shop inventory = confirmed transfers + on-site production marked `addedToShop` − returns (`app.js:5918-5974`).
-- Categories resolve to the stored category name, or to the product's parent folder when the stored value is an ID; quantities ≤ 0 are dropped (`app.js:5925-5931`, `5965-5972`).
+- Categories resolve to the stored category name, or to the product's parent folder when the stored value looks like an ID (contains a hyphen); quantities ≤ 0 are dropped (`app.js:5925-5931`, `5965-5972`).
 - The page groups stock by category, shows pending transfers with checkboxes, and provides transfer/return/on-site/clear-shop actions (`app.js:5977-6077`, `7823-7847`).
 - Return flow: pick quantities per category, restore warehouse quantities, append `returnLog`, and log `return_from_shop` (`app.js:7851-7952`).
 
@@ -120,8 +120,8 @@ Canonical, code-verified reference for the current app. When this file and older
 - Menu: print all, Blagajnički maksimum, Blagajnički minimum, Interni akt, Evidencija prigovora potrošača, Popis robe (`app.js:8765-8801`).
 - Blagajnički maksimum: fixed `2000 €`, legal citation, signature line (`app.js:8845-8919`, value at `8886`).
 - Blagajnički minimum: amount from `settings.blagajnickiMin`, default `100.00` (`app.js:8921-8973`, default at `8930`).
-- Interni akt: articles I–VII, hardcoded issuer names/OIBs and codes EM/AM/NM/NAM/MJM (`app.js:8975-9060`, `9030`).
-- Evidencija prigovora: landscape-style table with 7 blank rows plus legal clauses (`app.js:9062+`, rows at `9075-9080`).
+- Interni akt: articles I–VII, hardcoded issuers Emina Miani (EM, OIB 14638217565), Alen Miani (AM, OIB 13264858727), Nila Miani (NM, OIB 81376377171), Narayan Miani (NAM, OIB 81567471376), Marcelina Justyna Miani (MJM, OIB 62788632978) (`app.js:8975-9060`, `9030`).
+- Evidencija prigovora: table with 7 blank rows plus legal clauses (`app.js:9062+`, rows at `9075-9080`).
 - Popis robe: 40-row table built from pending and archived on-site production; it uses a hardcoded company header, unlike the other documents (`app.js:9299-9369`, header at `9353-9357`).
 - "Print all" generates the five legal documents sequentially into one preview (`app.js:8803-8843`).
 
@@ -140,7 +140,7 @@ Canonical, code-verified reference for the current app. When this file and older
 
 - `product.quantity` is the lifetime produced count, not shelf stock. Transfers and on-site production do not decrement it; availability is derived (`app.js:6623-6644`, `7712-7719`).
 - Transfers and on-site production move goods into the shop; returns move them back and increment warehouse quantity (`app.js:7910-7918`).
-- Removing an item from a document is the operation that decrements warehouse quantity, because the piece is treated as sold/gifted/broken (`app.js:8361-8400`).
+- Removing an item from a document also decrements warehouse quantity, because the piece is treated as sold/gifted/broken (`app.js:8361-8400`).
 - Independent folders are excluded from totals and priority; they are the only place dynamic components can live (`app.js:4609-4636`, `2103-2106`).
 - Documents and transfer log entries are linked by `documentId`; deleting a document reverses its transfers. Editing a document date propagates to the first linked transfer entry (`app.js:8090-8099`, `8133-8149`).
 - Cloud concurrency is newest-backup-wins, with a 3-backup global retention window (`app.js:1775-1786`, `1915-1930`).
@@ -154,7 +154,7 @@ Canonical, code-verified reference for the current app. When this file and older
 - Worker tests: `node test/test.js` inside `cloudflare/sync-worker`.
 - Health check: `curl https://murano-sync.j29zhnm96x.workers.dev/auth/status` → `{ "initialized": true|false }`.
 - Syntax checks: `node --check app.js`, `node --check service-worker.js`; JSON-parse `manifest.json`.
-- CORS: `ALLOWED_ORIGINS` must contain every origin that opens the app; the current list covers GitHub Pages, localhost:8080, 127.0.0.1:8080, and the Pages mirror (`wrangler.toml:13`, `index.js:23-40`).
+- CORS: `ALLOWED_ORIGINS` must contain every origin that opens the app; the current list covers GitHub Pages, localhost:8080, 127.0.0.1:8080, and the Pages mirror (`wrangler.toml:15`, `index.js:23-40`).
 
 ## 10. Known quirks and gotchas
 
@@ -168,6 +168,9 @@ Canonical, code-verified reference for the current app. When this file and older
 - `warning-system.js` is a duplicate/legacy warning implementation; the active warning path is in `app.js` (`AGENTS.md`).
 - `Popis robe` uses a hardcoded company header (VETRO MIANI...) instead of `companyInfo` (`app.js:9353-9357`).
 - `FILE_PATH`/`save.json` constants remain in the client but are not used by the backup flow (`app.js:600`).
+- The legacy editor's `+ Field` custom-field rows are not persisted by `saveEditorForm` (it saves only name/price/quantity/target/priority/shopCategory); notes are edited on the product page (`app.js:5311-5318`, `5405-5443`, `3141-3146`).
+- `executeConfirm` writes IndexedDB directly and sets status `synced` instead of calling `saveStateDebounced`, so the cloud copy of a confirmed/new document can lag until the next normal save (`app.js:6822`, `6851`).
+- The legacy `initialCloudSync()` still offers overwrite/load/merge conflict choices, but it runs only when no backup was loaded, so the normal boot path never reaches it (`app.js:5846-5871`, `9653-9657`).
 
 ## 11. Documentation map
 
