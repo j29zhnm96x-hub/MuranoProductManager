@@ -601,7 +601,7 @@ function renderPriorityGraph() {
   Murano Product Manager
   - IndexedDB for persistence
   - Offline-first with Service Worker
-  - Optional Cloudflare R2 storage sync
+  - Optional Cloudflare Durable Objects storage sync
 */
 
 // ---------------------------- Config ----------------------------
@@ -677,20 +677,9 @@ async function sha256(text) {
 
 // ---------------------------- Cloud auth key (Cloudflare Worker) ----------------------------
 const CLOUD_KEY_SESSION_KEY = 'murano_cloud_key';
-const CLOUD_KEY_SALT = 'murano-sync-v1';
-const CLOUD_KEY_ITERATIONS = 150000;
 
-// PBKDF2-SHA-256(password) -> 32-byte hex key accepted by the sync Worker.
-async function deriveCloudKey(password) {
-  const enc = new TextEncoder();
-  const baseKey = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt: enc.encode(CLOUD_KEY_SALT), iterations: CLOUD_KEY_ITERATIONS, hash: 'SHA-256' },
-    baseKey,
-    32 * 8
-  );
-  return Array.from(new Uint8Array(bits)).map(b => b.toString(16).padStart(2, '0')).join('');
-}
+// The cloud key is the SHA-256 hex of the password — the same value the app
+// already stores as settings.passwordHash. No plaintext password is used.
 
 function cloudKey() {
   try { return sessionStorage.getItem(CLOUD_KEY_SESSION_KEY) || ''; } catch { return ''; }
@@ -1049,8 +1038,7 @@ function ensureAuthOverlayElements() {
         try {
           submitBtn.disabled = true;
           const h = await sha256(pwd);
-          const key = await deriveCloudKey(pwd);
-          const res = await initCloudAuth(key);
+          const res = await initCloudAuth(h);
           if (res.status === 409) {
             message.textContent = 'Cloud sync je već inicijaliziran. Prijavite se postojećom lozinkom.';
             await window.renderAuth('login');
@@ -1060,7 +1048,7 @@ function ensureAuthOverlayElements() {
             const details = await res.text().catch(() => '');
             throw new Error(`cloud init failed (${res.status}) ${details}`.trim());
           }
-          setCloudKey(key);
+          setCloudKey(h);
           setAuthHash(h); setAuthAttempts(0); setSessionActive(); ov.classList.add('hidden');
         } catch (e) {
           message.textContent = 'Greška: ' + (e.message || 'cloud init failed');
@@ -1089,12 +1077,11 @@ function ensureAuthOverlayElements() {
           }
           const pwd = inp.value; inp.value = '';
           const h = await sha256(pwd);
-          const key = await deriveCloudKey(pwd);
-          const cloudOk = await verifyCloudKey(key);
+          const cloudOk = await verifyCloudKey(h);
           if (cloudOk) {
             // The Worker holds the authoritative password hash; refresh a stale local hash.
             if (getAuthHash() !== h) setAuthHash(h);
-            setCloudKey(key);
+            setCloudKey(h);
             setAuthAttempts(0); setSessionActive(); ov.classList.add('hidden'); message.textContent = '';
           } else {
             const attempts = getAuthAttempts() + 1;
@@ -3064,7 +3051,7 @@ function openSettings() {
             if (newPwd.length < AUTH_MIN_LENGTH) { showToast('Nova lozinka mora imati najmanje 8 znakova'); return; }
             if (newPwd !== conPwd) { showToast('Nove lozinke se ne podudaraju'); return; }
             if (await sha256(oldPwd) !== getAuthHash()) { showToast('Stara lozinka nije ispravna'); return; }
-            const newKey = await deriveCloudKey(newPwd);
+            const newKey = await sha256(newPwd);
             try {
               const res = await cloudFetch('/auth/key', {
                 method: 'PUT',
@@ -5775,7 +5762,7 @@ function importState(file) {
   reader.readAsText(file);
 }
 
-// ---------------------------- Cloud Sync (Cloudflare Worker + R2) ----------------------------
+// ---------------------------- Cloud Sync (Cloudflare Worker + Durable Objects) ----------------------------
 let pendingUpload = false;
 let syncQueued = false;
 
