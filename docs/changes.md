@@ -1,5 +1,10 @@
 # Changes
 
+## 2026-12-05 - Canonical application reference
+
+- Replaced the stale function catalog in `docs/APPLICATION_REFERENCE.md` with a verified 12-section knowledge base (architecture, state, sync, auth, PWA, features, business rules, deployment, quirks, docs map, version).
+- Documented current behavior: derived warehouse availability, on-site/return quantity effects, document snapshot semantics, boot order, backup retention, auth flow, and legal-document values. No runtime code changed.
+
 ## 2026-12-05 - PWA installability fix
 
 - Removed the `app.js` cache/service-worker self-destruct IIFE so the service worker can persist between loads.
