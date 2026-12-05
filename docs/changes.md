@@ -3,19 +3,19 @@
 ## 2026-12-05 - Cloudflare Sync Replacement (branch `cloudflare-sync`)
 
 ### What
-Moved the cloud sync backend off Supabase Storage onto a Cloudflare Worker + R2 binding. All work is isolated on the `cloudflare-sync` branch; `main` and the live site are untouched.
+Moved the cloud sync backend off Supabase Storage onto a Cloudflare Worker with a Durable Object (SQLite) store. All work is isolated on the `cloudflare-sync` branch; `main` and the live site are untouched.
 
-- `cloudflare/sync-worker/` - Worker API (auth init/key rotation, list, object GET/PUT/DELETE, CORS allowlist, key-pattern guard, 25 MiB cap). Local R2 via `wrangler dev`.
-- `cloudflare/migrate-supabase-to-r2.mjs` - dry-run-by-default migration of existing backups + legacy `save.json`.
-- `app.js` - same 4 storage operations, now against the Worker. Auth still gates the app, but boot now authenticates before loading a backup because the Worker requires the derived key. New `deriveCloudKey()` (PBKDF2-SHA-256, salt `murano-sync-v1`, 150k iterations) is stored per-tab in `sessionStorage.murano_cloud_key`.
+- `cloudflare/sync-worker/` - Worker API (auth init/key rotation, list, object GET/PUT/DELETE, CORS allowlist, key-pattern guard, 25 MiB cap), backed by one `SyncStore` Durable Object using SQLite (object bodies split into 1.5 MB chunk rows). Local dev simulates Durable Object storage via `wrangler dev`.
+- `cloudflare/migrate-supabase-to-cloud.mjs` - dry-run-by-default migration of existing backups + legacy `save.json`. Reads the cloud key from the newest backup's `settings.passwordHash`.
+- `app.js` - same 4 storage operations, now against the Worker. The cloud key is the SHA-256 password hash the app already stores as `settings.passwordHash` (sessionStorage `murano_cloud_key`), so no plaintext password or extra derivation is involved. Boot still authenticates before loading a backup because the Worker requires the key.
 - Deliberate fix: `uploadBackupToCloud()` now throws while offline so the save queue retries instead of marking an offline edit as synced.
 
 ### Verification
-- `cloudflare/sync-worker` local test: 34/34 checks pass against `wrangler dev` with local R2.
+- `cloudflare/sync-worker` local test: 37/37 checks pass against `wrangler dev` with local Durable Object storage (includes a 5 MiB round-trip).
 - `app.js` passes `node --check`.
 
 ### Deploy note
-`CLOUD_API_URL` in `app.js` still holds a placeholder; replace it with the deployed workers.dev URL before merging to `main`. Migration must run before switching the live site so the bucket is not empty at first boot.
+`CLOUD_API_URL` in `app.js` still holds a placeholder; replace it with the deployed workers.dev URL before merging to `main`. Migration must run before switching the live site so the store is not empty at first boot.
 
 ## 2026-07-03 - Transfer History Now Shows All Shop Events
 
