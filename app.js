@@ -1120,7 +1120,14 @@ function ensureAuthOverlayElements() {
 
 async function ensureAuthenticated(cloudInitialized = true) {
   ensureAuthOverlayElements();
-  if (isSessionActive() && cloudKey()) return;
+  if (isSessionActive() && cloudKey()) {
+    // Re-validate the session key against the Worker; a password change on another device rotates it.
+    try {
+      if (await verifyCloudKey(cloudKey())) return;
+    } catch {}
+    try { sessionStorage.removeItem(AUTH_SESSION_KEY); } catch {}
+    try { sessionStorage.removeItem(CLOUD_KEY_SESSION_KEY); } catch {}
+  }
   await window.renderAuth(cloudInitialized ? 'login' : 'setup');
   
   // Wait for auth to complete
