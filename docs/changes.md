@@ -1,6 +1,23 @@
 # Changes
 
-## 2026-07-03 — Transfer History Now Shows All Shop Events
+## 2026-12-05 - Cloudflare Sync Replacement (branch `cloudflare-sync`)
+
+### What
+Moved the cloud sync backend off Supabase Storage onto a Cloudflare Worker + R2 binding. All work is isolated on the `cloudflare-sync` branch; `main` and the live site are untouched.
+
+- `cloudflare/sync-worker/` - Worker API (auth init/key rotation, list, object GET/PUT/DELETE, CORS allowlist, key-pattern guard, 25 MiB cap). Local R2 via `wrangler dev`.
+- `cloudflare/migrate-supabase-to-r2.mjs` - dry-run-by-default migration of existing backups + legacy `save.json`.
+- `app.js` - same 4 storage operations, now against the Worker. Auth still gates the app, but boot now authenticates before loading a backup because the Worker requires the derived key. New `deriveCloudKey()` (PBKDF2-SHA-256, salt `murano-sync-v1`, 150k iterations) is stored per-tab in `sessionStorage.murano_cloud_key`.
+- Deliberate fix: `uploadBackupToCloud()` now throws while offline so the save queue retries instead of marking an offline edit as synced.
+
+### Verification
+- `cloudflare/sync-worker` local test: 34/34 checks pass against `wrangler dev` with local R2.
+- `app.js` passes `node --check`.
+
+### Deploy note
+`CLOUD_API_URL` in `app.js` still holds a placeholder; replace it with the deployed workers.dev URL before merging to `main`. Migration must run before switching the live site so the bucket is not empty at first boot.
+
+## 2026-07-03 - Transfer History Now Shows All Shop Events
 
 ### Problem
 `openTransferHistory()` (Pregled transfera) only displayed entries from `transferLog` (warehouse-to-shop transfers). On-site production entries and return-from-shop entries were invisible in the transfer overview, even though they affect shop inventory levels.

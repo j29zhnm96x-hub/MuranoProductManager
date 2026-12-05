@@ -4,3 +4,8 @@
 # OS files
 .DS_Store
 Thumbs.db
+
+# Cloudflare sync worker
+.wrangler/
+cloudflare/sync-worker/.dev.vars
+cloudflare/sync-worker/node_modules/
