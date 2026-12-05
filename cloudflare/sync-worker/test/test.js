@@ -1,6 +1,6 @@
 // Local end-to-end test for the Murano sync Worker.
-// Plain Node (>=18), no dependencies. Starts `wrangler dev` with a local R2
-// simulation unless --url is given, runs the full auth/object matrix, prints
+// Plain Node (>=18), no dependencies. Starts `wrangler dev` with local Durable
+// Object storage unless --url is given, runs the full auth/object matrix, prints
 // PASS/FAIL per case and exits non-zero on failure.
 
 import { spawn } from 'node:child_process';
@@ -18,7 +18,7 @@ const externalUrl = urlFlag >= 0 ? argv[urlFlag + 1] : null;
 const port = Number(process.env.MURANO_TEST_PORT || 8977);
 const base = (externalUrl || `http://127.0.0.1:${port}`).replace(/\/+$/, '');
 const persistDir = process.env.MURANO_TEST_PERSIST
-  || path.join(os.homedir(), '.config', 'opencode', 'notes', 'temp', 'cloudflare-sync', 'r2');
+  || path.join(os.homedir(), '.config', 'opencode', 'notes', 'temp', 'cloudflare-sync', 'do');
 
 let passed = 0;
 let failed = 0;
@@ -118,7 +118,7 @@ async function run() {
   check('GET / returns ok:true', r.status === 200 && r.json?.ok === true, `status=${r.status} body=${r.text}`);
 
   r = await request('/auth/status');
-  check('GET /auth/status -> initialized:false (fresh R2)', r.status === 200 && r.json?.initialized === false, `status=${r.status} body=${r.text}`);
+  check('GET /auth/status -> initialized:false (fresh storage)', r.status === 200 && r.json?.initialized === false, `status=${r.status} body=${r.text}`);
 
   // 2. Init with key1
   r = await request('/auth/init', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: key1 }) });
@@ -225,15 +225,51 @@ async function run() {
   r = await request(`/object?name=${encodeURIComponent('backups/evil.json')}`, { method: 'PUT', headers: { ...auth(key2), 'Content-Type': 'application/json' }, body: '{}' });
   check('backups key without save_ prefix rejected -> 400', r.status === 400, `status=${r.status} body=${r.text}`);
 
-  // 14. Bearer auth is accepted too
+  // 15. Bearer auth is accepted too
   r = await request('/list', { method: 'POST', headers: { Authorization: `Bearer ${key2}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ prefix, limit: 100, offset: 0 }) });
   check('Authorization: Bearer key works -> 200', r.status === 200, `status=${r.status} body=${r.text}`);
+
+  // 16. 5 MiB body round-trip (chunked SQLite storage)
+  const bigBytes = 5 * 1024 * 1024;
+  const bigName = 'save_2026-12-05_12-00-00_big.json';
+  let bigBody = 'x'.repeat(bigBytes);
+  r = await request(`/object?name=${encodeURIComponent(prefix + bigName)}`, {
+    method: 'PUT',
+    headers: { ...auth(key2), 'Content-Type': 'application/json' },
+    body: bigBody,
+  });
+  check('PUT 5 MiB object -> 200', r.status === 200, `status=${r.status} body=${r.text}`);
+  bigBody = null;
+
+  r = await request(`/object?name=${encodeURIComponent(prefix + bigName)}`, { headers: auth(key2) });
+  check('GET 5 MiB object round-trips byte length', r.status === 200 && r.text.length === bigBytes, `status=${r.status} length=${r.text.length}`);
+  r = null;
+
+  // 17. Overwrite of the same key bumps updated_at
+  const overwriteName = 'save_2026-12-05_12-05-00_overwrite.json';
+  const updatedAtOf = async (relativeName) => {
+    const res = await request('/list', { method: 'POST', headers: jsonAuth(key2), body: JSON.stringify({ prefix, limit: 100, offset: 0 }) });
+    const arr = Array.isArray(res.json) ? res.json : [];
+    const hit = arr.find((x) => x.name === relativeName);
+    return hit ? new Date(hit.updated_at).getTime() : NaN;
+  };
+
+  r = await request(`/object?name=${encodeURIComponent(prefix + overwriteName)}`, { method: 'PUT', headers: { ...auth(key2), 'Content-Type': 'application/json' }, body: JSON.stringify({ v: 1 }) });
+  const overwriteBefore = await updatedAtOf(overwriteName);
+  await sleep(40);
+  r = await request(`/object?name=${encodeURIComponent(prefix + overwriteName)}`, { method: 'PUT', headers: { ...auth(key2), 'Content-Type': 'application/json' }, body: JSON.stringify({ v: 2 }) });
+  const overwriteAfter = await updatedAtOf(overwriteName);
+  check('overwrite bumps updated_at to a newer value', r.status === 200 && Number.isFinite(overwriteBefore) && Number.isFinite(overwriteAfter) && overwriteAfter > overwriteBefore, `status=${r.status} before=${overwriteBefore} after=${overwriteAfter}`);
+
+  // 18. Offset beyond the object count
+  r = await request('/list', { method: 'POST', headers: jsonAuth(key2), body: JSON.stringify({ prefix, limit: 100, offset: 9999 }) });
+  check('POST /list offset beyond count -> []', r.status === 200 && Array.isArray(r.json) && r.json.length === 0, `status=${r.status} body=${r.text}`);
 }
 
 let runtime = null;
 try {
   if (!externalUrl) {
-    console.log(`Starting wrangler dev (local R2, persist: ${persistDir}) ...`);
+    console.log(`Starting wrangler dev (local Durable Object storage, persist: ${persistDir}) ...`);
     runtime = startWrangler();
     await waitForServer(runtime.child, runtime.logs);
     console.log(`Worker ready at ${base}`);
