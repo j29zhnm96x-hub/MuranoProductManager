@@ -607,8 +607,7 @@ function renderPriorityGraph() {
 // ---------------------------- Config ----------------------------
 const ENABLE_CLOUD = true; // Toggle to true to enable cloud sync
 // Cloudflare Worker sync API (source: cloudflare/sync-worker/).
-// TODO: replace with the deployed workers.dev URL once the sync Worker is deployed.
-const CLOUD_API_URL = 'https://CHANGE-ME.workers.dev';
+const CLOUD_API_URL = 'https://murano-sync.j29zhnm96x.workers.dev';
 const FILE_PATH = 'save.json';
 const BACKUP_PREFIX = 'backups/';
 
