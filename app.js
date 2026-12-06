@@ -8805,7 +8805,7 @@ function showEndSeasonReport() {
   endBtn.style.cssText = 'width:100%;padding:12px;border-radius:10px;border:1px solid #dc2626;background:#fef2f2;color:#dc2626;font-weight:700;font-size:15px;cursor:pointer;';
   endBtn.textContent = 'Zavr\u0161i sezonu i arhiviraj';
   endBtn.addEventListener('click', () => {
-    const shopWarn = shopQtyNow > 0 ? ('\n\nU prodaji je još ' + shopQtyNow + ' kom. Ako to nije vraćeno, računat će se kao prodano.') : '';
+    const shopWarn = shopQtyNow > 0 ? ('\n\nU prodaji je još ' + shopQtyNow + ' kom.') : '';
     if (!confirm('Jeste li sigurni da želite završiti sezonu ' + year + '?' + shopWarn)) return;
     // Archive current season
     archiveCurrentSeason();
@@ -8834,7 +8834,7 @@ function showEndSeasonReport() {
   if (shopQtyNow > 0) {
     const warnDiv = document.createElement('div');
     warnDiv.style.cssText = 'background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:8px 12px;font-size:13px;color:#9a3412;';
-    warnDiv.textContent = 'U prodaji je još ' + shopQtyNow + ' kom. Za točan obračun prvo obavite povrat neprodanih proizvoda.';
+    warnDiv.textContent = 'U prodaji je još ' + shopQtyNow + ' kom. Ako je to fizički ostatak, prvo ga vratite kroz Povrat iz prodaje da se ne računa kao prodano.';
     body.appendChild(warnDiv);
   }
   
