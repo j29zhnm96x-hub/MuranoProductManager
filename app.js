@@ -8288,31 +8288,31 @@ function openDocumentEditor(doc, docTitle) {
         minusBtn.textContent = '\u22121';
         minusBtn.style.cssText = 'padding:4px 10px;border-radius:6px;border:1px solid #ef4444;background:#fef2f2;color:#ef4444;font-weight:700;font-size:13px;cursor:pointer;';
         minusBtn.addEventListener('click', () => {
+          // Inline variation picker inside the editor (no nested modal).
+          const existing = body.querySelector('.doc-var-picker');
+          if (existing) existing.remove();
           const pickerBody = document.createElement('div');
-          pickerBody.style.cssText = 'display:grid;gap:4px;max-height:50vh;overflow:auto;';
-          pickerBody.innerHTML = `<div style="font-size:13px;color:#6b7280;padding:4px 0;">Odaberite varijaciju za uklanjanje:</div>`;
+          pickerBody.className = 'doc-var-picker';
+          pickerBody.style.cssText = 'display:grid;gap:4px;padding:6px 10px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px;margin-top:4px;';
+          pickerBody.innerHTML = `<div style="font-size:13px;color:#0369a1;font-weight:600;padding:2px 0;">Odaberite varijaciju za uklanjanje:</div>`;
           for (const p of products) {
             const pRow = document.createElement('div');
-            pRow.style.cssText = 'display:flex;align-items:center;gap:8px;padding:6px 10px;cursor:pointer;border-radius:6px;';
+            pRow.style.cssText = 'display:flex;align-items:center;gap:8px;padding:6px 10px;cursor:pointer;border-radius:6px;background:#ffffff;';
             pRow.innerHTML = `<span style="flex:1;font-size:13px;">${escapeHtml(p.name)}</span><span style="color:#c2410c;font-size:12px;">${Number(p.quantity || 0)} kom</span>`;
             pRow.addEventListener('mouseenter', () => pRow.style.background = '#f9fafb');
             pRow.addEventListener('mouseleave', () => pRow.style.background = '');
             pRow.addEventListener('click', () => {
-              closeModal();
+              pickerBody.remove();
               doRemove(doc, item, idx, p, 1);
-              openDocumentEditor(doc, docTitle);
             });
             pickerBody.appendChild(pRow);
           }
-          if (!pickerBody.children.length) {
-            pickerBody.innerHTML += '<div style="color:#9ca3af;font-size:12px;text-align:center;padding:12px;">Nema proizvoda na skladištu za ovu kategoriju</div>';
-          }
-          openModal({
-            title: `Ukloni iz ${escapeHtml(item.name)}`,
-            size: 'small',
-            body: pickerBody,
-            actions: [{ label: 'Odustani', tone: 'secondary' }]
-          });
+          const cancelBtn = document.createElement('button');
+          cancelBtn.textContent = 'Odustani';
+          cancelBtn.style.cssText = 'padding:4px 10px;border-radius:6px;border:1px solid #d1d5db;background:#ffffff;color:#374151;font-size:12px;cursor:pointer;justify-self:end;';
+          cancelBtn.addEventListener('click', () => pickerBody.remove());
+          pickerBody.appendChild(cancelBtn);
+          row.insertAdjacentElement('afterend', pickerBody);
         });
         row.appendChild(minusBtn);
       } else {

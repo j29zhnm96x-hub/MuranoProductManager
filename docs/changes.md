@@ -4,7 +4,7 @@
 
 - The document editor (Uredi stavke in saved documents) now subtracts a removed item from every shop source: all confirmed transfer entries (matched by category name, including names resolved from the product parent folder) and then on-site production entries, instead of only the first linked transfer item. Shop inventory drops for every removed piece, not only for transfer-sourced goods.
 - Warehouse quantity still decreases, and the shop view re-renders immediately after a removal.
-- The variation picker no longer hides products whose warehouse quantity is 0, and the editor reopens after each variation removal instead of closing.
+- The variation picker is now shown inline inside the editor (no nested modal), no longer hides products whose warehouse quantity is 0, and the editor stays open after each removal.
 - Cache-busting bumped: app.js?v=20261206a, service worker app-cache-v36.
 
 ## 2026-12-05 - Canonical application reference
