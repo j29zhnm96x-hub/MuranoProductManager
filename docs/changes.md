@@ -7,7 +7,7 @@
 - Season report is rebuilt per category (transfers and returns store category names, not product IDs, so the old product-level report always showed 0): produced before/during, transferred, on-site production, returned, sold = transferred + on-site - returned, current warehouse quantity. Rows are date-filtered to the season, with product-level fallback rows for products outside priced categories (independent folders excluded).
 - End-season screen lists on-site production and warns when goods are still in the shop, so unsold stock is not counted as sold.
 - Season archiving uses the closing year and a season-start key (closing in December no longer blocks the next archive); empty seasons are not archived.
-- Cache-busting bumped: app.js?v=20261206b, service worker app-cache-v37.
+- Cache-busting bumped: app.js?v=20261206c, service worker app-cache-v38.
 
 ## 2026-12-06 - Removing document items deletes the goods everywhere
 
