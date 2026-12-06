@@ -1,5 +1,14 @@
 # Changes
 
+## 2026-12-06 - Season close works: returns update the shop, the report knows what was sold
+
+- Return from shop now rebuilds the last shop document (items, total and a "Povrat u skladište" history entry) and no longer attempts the dead warehouse-increment rule. Availability is derived as produced minus shop stock, so returned quantities automatically become available again.
+- "Raspoloživo" everywhere (transfer picker, folder rows, single-product rows) now subtracts current shop stock net of returns instead of raw transfers; pending transfers stay excluded.
+- Season report is rebuilt per category (transfers and returns store category names, not product IDs, so the old product-level report always showed 0): produced before/during, transferred, on-site production, returned, sold = transferred + on-site - returned, current warehouse quantity. Rows are date-filtered to the season, with product-level fallback rows for products outside priced categories (independent folders excluded).
+- End-season screen lists on-site production and warns when goods are still in the shop, so unsold stock is not counted as sold.
+- Season archiving uses the closing year and a season-start key (closing in December no longer blocks the next archive); empty seasons are not archived.
+- Cache-busting bumped: app.js?v=20261206b, service worker app-cache-v37.
+
 ## 2026-12-06 - Removing document items deletes the goods everywhere
 
 - The document editor (Uredi stavke in saved documents) now subtracts a removed item from every shop source: all confirmed transfer entries (matched by category name, including names resolved from the product parent folder) and then on-site production entries, instead of only the first linked transfer item. Shop inventory drops for every removed piece, not only for transfer-sourced goods.

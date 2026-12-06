@@ -6,7 +6,7 @@ Canonical, code-verified reference for the current app. When this file and older
 
 - Static single-page PWA for a small family glass business: warehouse/production tracking, shop stock, transfers, season planning, and legally required documents.
 - Daily operational use on desktop and phone; Croatian UI by default with an EN toggle (`app.js:391-410`); currency is EUR.
-- Yearly rhythm: produce before the season, transfer stock to the shop, add on-site production during fairs, record returns of unsold goods, close and archive the season (`app.js:8448-8501`, `8569-8582`).
+- Yearly rhythm: produce before the season, transfer stock to the shop, add on-site production during fairs, record returns of unsold goods, close and archive the season (`app.js:8470-8590`, `8660-8688`).
 - No traditional application server: app logic runs entirely in the browser. The only backend is the Cloudflare sync Worker, which stores JSON backups in Durable Object SQLite.
 
 ## 2. Runtime architecture
@@ -101,7 +101,7 @@ Canonical, code-verified reference for the current app. When this file and older
 - Shop inventory = confirmed transfers + on-site production marked `addedToShop` − returns (`app.js:5918-5974`).
 - Categories resolve to the stored category name, or to the product's parent folder when the stored value looks like an ID (contains a hyphen); quantities ≤ 0 are dropped (`app.js:5925-5931`, `5965-5972`).
 - The page groups stock by category, shows pending transfers with checkboxes, and provides transfer/return/on-site/clear-shop actions (`app.js:5977-6077`, `7823-7847`).
-- Return flow: pick quantities per category, restore warehouse quantities, append `returnLog`, and log `return_from_shop` (`app.js:7851-7952`).
+- Return flow: pick quantities per category, append `returnLog`, log `return_from_shop`, rebuild the last document from the reduced shop stock, and append a document history note `Povrat u skladiste`. Warehouse availability updates implicitly (produced minus shop stock) (`app.js:7840-7925`).
 
 ### On-site production
 - The on-site page builds items through a two-level picker (group/category, then product/price) and merges repeated products (`app.js:7208-7682`).
@@ -112,7 +112,7 @@ Canonical, code-verified reference for the current app. When this file and older
 - Documents are snapshots of shop stock grouped by category/price and sorted by name; `buildDocumentItems()` with no arguments rebuilds from current shop inventory (`app.js:6863-6893`).
 - Preview renders one A4 page with company header, date, item table, and total; only Print/Share and Close are offered (`app.js:7956-8019`).
 - The document list supports open preview, edit date (also updates the linked transfer log date), edit items, and delete (`app.js:8023-8224`).
-- Editing items removes pieces from the document and the warehouse; it logs `manual_remove` with note `poklon/razbijeno` (`app.js:8253-8420`).
+- Editing items removes pieces from the document, the warehouse and every shop source (confirmed transfers first, then on-site production); it logs `manual_remove` with note `poklon/razbijeno` and re-renders the shop view (`app.js:8258-8427`).
 - Deleting a document restores quantities for all transfer log entries linked to it, then removes those entries and the document (`app.js:8133-8149`).
 - Document history is expandable in the list only; it is not printed (`app.js:8158-8211`).
 
@@ -126,9 +126,10 @@ Canonical, code-verified reference for the current app. When this file and older
 - "Print all" generates the five legal documents sequentially into one preview (`app.js:8803-8843`).
 
 ### Season
-- Report rows: produced before season, produced during season, transferred, returned, sold = transferred − returned, current warehouse quantity (`app.js:8448-8501`).
-- Production before/during counts only `manual_add` and `onsite_production` events (`app.js:8461-8468`).
-- Archiving stores a snapshot in `savedSeasons` once per year; `autoArchiveIfNeeded()` runs after returns (`app.js:8569-8582`, `8641`, `7945`).
+- Report rows are category-level (transfers and returns store category names, not product IDs): produced before season, produced during season, transferred to shop, on-site production added to shop, returned, sold = transferred + on-site - returned, current warehouse quantity (`app.js:8470-8590`).
+- Production before/during counts only `manual_add` and `onsite_production` events (`app.js:8487-8501`).
+- Transfers, returns and on-site rows are date-filtered to the season; products outside priced categories get product-level fallback rows, independent folders are excluded (`app.js:8555-8589`).
+- Archiving stores a snapshot in `savedSeasons` under the closing year, keyed by the season start date so a repeated close is skipped; empty seasons are not archived; `autoArchiveIfNeeded()` runs after a return when the shop becomes empty (`app.js:8660-8688`, `8752`, `7926`).
 - Season reports can be reopened from settings (`app.js:8584+`).
 
 ### Settings
@@ -139,13 +140,13 @@ Canonical, code-verified reference for the current app. When this file and older
 ## 8. Business rules and invariants
 
 - `product.quantity` is the lifetime produced count, not shelf stock. Transfers and on-site production do not decrement it; availability is derived (`app.js:6623-6644`, `7712-7719`).
-- Transfers and on-site production move goods into the shop; returns move them back and increment warehouse quantity (`app.js:7910-7918`).
+- Transfers and on-site production move goods into the shop; returns move them back by reducing shop stock, not by incrementing `product.quantity` (`app.js:5954-5990`).
 - Removing an item from a document also decrements warehouse quantity, because the piece is treated as sold/gifted/broken (`app.js:8361-8400`).
 - Independent folders are excluded from totals and priority; they are the only place dynamic components can live (`app.js:4609-4636`, `2103-2106`).
 - Documents and transfer log entries are linked by `documentId`; deleting a document reverses its transfers. Editing a document date propagates to the first linked transfer entry (`app.js:8090-8099`, `8133-8149`).
 - Cloud concurrency is newest-backup-wins, with a 3-backup global retention window (`app.js:1775-1786`, `1915-1930`).
 - One global password/cloud key per installation; changing it invalidates other sessions (`app.js:3047-3062`, `1096-1105`).
-- A season is archived at most once per year (`app.js:8575`).
+- A season is archived at most once per identified season (start date), under the year in which it is closed; an empty season is not archived (`app.js:8660-8688`).
 
 ## 9. Deployment and verification
 

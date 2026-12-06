@@ -4753,28 +4753,13 @@ function renderFolderList(folderId = currentFolderId) {
       const meta = document.createElement('div'); meta.className = 'meta';
       
       // Raspoloživo = ukupno u mapi - već prebačeno u prodaju
-      // Collect all transfer category names that belong to this folder and its descendants
+      // Collect all shop category names that belong to this folder and its descendants
       const transferCats = collectTransferCategories(fid);
       const transferCatNames = new Set(Object.keys(transferCats));
-
+      if (f.name) transferCatNames.add(f.name);
       let alreadyTransferred = 0;
-      // Confirmed transfers out of warehouse
-      for (const t of (appState.transferLog || [])) {
-        if (t.masterConfirmDate) {
-          for (const item of (t.items || [])) {
-            if (transferCatNames.has(item.shopCategory) || item.shopCategory === f.name) {
-              alreadyTransferred += item.qty;
-            }
-          }
-        }
-      }
-      // On-site production also moves stock into the shop
-      for (const rec of (appState.onSiteProduction || [])) {
-        for (const item of (rec.items || [])) {
-          if (transferCatNames.has(item.shopCategory) || item.shopCategory === f.name) {
-            alreadyTransferred += item.qty;
-          }
-        }
+      for (const catName of transferCatNames) {
+        alreadyTransferred += calcCategoryShopQty(catName);
       }
       const raspolozivo = Math.max(0, stats.totalQty - alreadyTransferred);
       const ukProizvedeno = stats.totalQty;
@@ -4820,19 +4805,7 @@ function renderFolderList(folderId = currentFolderId) {
         // Show Uk. proizvedeno / Raspoloživo for product-based categories
         const catInfo = getProductTransferCategoryInfo(p.id);
         if (catInfo && catInfo.isSingleProduct) {
-          let alreadyTransferred = 0;
-          for (const t of (appState.transferLog || [])) {
-            if (t.masterConfirmDate) {
-              for (const item of (t.items || [])) {
-                if (item.shopCategory === catInfo.categoryName) alreadyTransferred += item.qty;
-              }
-            }
-          }
-          for (const rec of (appState.onSiteProduction || [])) {
-            for (const item of (rec.items || [])) {
-              if (item.shopCategory === catInfo.categoryName) alreadyTransferred += item.qty;
-            }
-          }
+          const alreadyTransferred = calcCategoryShopQty(catInfo.categoryName);
           const raspolozivo = Math.max(0, qty - alreadyTransferred);
           const ukProizvedeno = qty;
           const ukLine = document.createElement('div'); ukLine.className = 'meta-qty'; ukLine.textContent = `Uk. proizvedeno: ${ukProizvedeno} kom`;
@@ -5974,6 +5947,44 @@ function calculateShopInventory() {
   return result;
 }
 
+// Resolves the shop category name for a transfer / return / on-site item.
+// Entries either carry the category directly in shopCategory, or they belong
+// to a product whose parent folder name is the category (older data stored an
+// empty shopCategory).
+function resolveShopCategoryName(item) {
+  if (!item) return null;
+  if (!item.shopCategory || item.shopCategory.indexOf('-') > 0) {
+    const prod = appState.products[item.productId];
+    if (!prod) return null;
+    return getProductParentFolder(item.productId)?.name || null;
+  }
+  return item.shopCategory;
+}
+
+// Quantity of a category currently sitting in the shop:
+// confirmed transfers + on-site production added to the shop - returns.
+function calcCategoryShopQty(categoryName) {
+  let qty = 0;
+  for (const t of (appState.transferLog || [])) {
+    if (!t.masterConfirmDate) continue;
+    for (const item of (t.items || [])) {
+      if (resolveShopCategoryName(item) === categoryName) qty += Number(item.qty || 0);
+    }
+  }
+  for (const o of (appState.onSiteProduction || [])) {
+    if (!o.addedToShop) continue;
+    for (const item of (o.items || [])) {
+      if (resolveShopCategoryName(item) === categoryName) qty += Number(item.qty || 0);
+    }
+  }
+  for (const r of (appState.returnLog || [])) {
+    for (const item of (r.items || [])) {
+      if (resolveShopCategoryName(item) === categoryName) qty -= Number(item.qty || 0);
+    }
+  }
+  return Math.max(0, qty);
+}
+
 function renderShopInventory() {
   const container = document.getElementById('shop-inventory');
   const pendingSection = document.getElementById('shop-pending');
@@ -6172,26 +6183,12 @@ function buildTransferCategoryPicker() {
       const p = appState.products[pid];
       if (p) totalQty += Number(p.quantity || 0);
     }
-    // Subtract items already in the shop (transferLog confirmed + onSiteProduction + pending)
-    let alreadyInShop = 0;
-    for (const t of (appState.transferLog || [])) {
-      if (t.masterConfirmDate) {
-        for (const item of (t.items || [])) {
-          if (item.shopCategory === categoryName) alreadyInShop += item.qty;
-        }
-      }
-    }
-    for (const o of (appState.onSiteProduction || [])) {
-      if (o.addedToShop) {
-        for (const item of (o.items || [])) {
-          if (item.shopCategory === categoryName) alreadyInShop += item.qty;
-        }
-      }
-    }
+    // Stock in the shop (net of returns) and pending transfers are not available
+    let pending = 0;
     for (const pt of (appState.pendingTransfers || [])) {
-      if (pt.shopCategory === categoryName) alreadyInShop += pt.qty;
+      if (pt.shopCategory === categoryName) pending += Number(pt.qty || 0);
     }
-    return Math.max(0, totalQty - alreadyInShop);
+    return Math.max(0, totalQty - calcCategoryShopQty(categoryName) - pending);
   }
 
   function renderStandaloneRow(sub) {
@@ -6620,7 +6617,7 @@ function openTransferQtyModal(productId) {
   const folderName = getProductParentFolder(productId)?.name || '';
   _transferCatId = folderName;
   
-  // Calculate "available" = total in folder - already transferred to shop
+  // Calculate "available" = total in folder - stock in shop (net of returns) - pending
   const folder = getProductParentFolder(productId);
   let totalInFolder = 0;
   if (folder) {
@@ -6629,19 +6626,11 @@ function openTransferQtyModal(productId) {
       if (fp) totalInFolder += Number(fp.quantity || 0);
     }
   }
-  let alreadyTransferred = 0;
-  for (const t of (appState.transferLog || [])) {
-    if (t.masterConfirmDate) {
-      for (const item of (t.items || [])) {
-        if (item.shopCategory === folderName) alreadyTransferred += item.qty;
-      }
-    }
-  }
-  // Also subtract pending transfers for this category
+  let pending = 0;
   for (const pt of (appState.pendingTransfers || [])) {
-    if (pt.shopCategory === folderName) alreadyTransferred += pt.qty;
+    if (pt.shopCategory === folderName) pending += Number(pt.qty || 0);
   }
-  const available = Math.max(0, totalInFolder - alreadyTransferred);
+  const available = Math.max(0, totalInFolder - calcCategoryShopQty(folderName) - pending);
   
   const body = document.createElement('div');
   body.style.cssText = 'display:grid;gap:12px;max-width:400px;';
@@ -7906,28 +7895,20 @@ function returnFromShop() {
         
         if (!returns.length) { showToast('Odaberite količinu za povrat'); return; }
         
-        // Find which productIds map to these categories so we can restore warehouse
-        for (const ret of returns) {
-          // Find products with this shopCategory
-          for (const p of Object.values(appState.products)) {
-            if (!p) continue;
-            if (p.shopCategory === ret.itemId) {
-              // Restore warehouse
-              p.quantity = Number(p.quantity || 0) + ret.qty;
-            }
-          }
-        }
-        
+        // Warehouse availability updates automatically: it is always
+        // (total produced minus goods in the shop), and the shop stock below
+        // drops by the returned quantity. Do NOT add to the stored product
+        // quantity here.
+
         // Log the return
-  appState.returnLog = appState.returnLog || [];
-  appState.savedSeasons = appState.savedSeasons || [];
+        appState.returnLog = appState.returnLog || [];
         appState.returnLog.push({
           id: uuid(),
           date: new Date().toISOString(),
           items: returns.map(r => ({ shopCategory: r.itemId, qty: r.qty, name: r.name }))
         });
+
         
-        // Log in history
         for (const ret of returns) {
           recordInventoryEvent({
             eventType: 'return_from_shop',
@@ -7939,6 +7920,30 @@ function returnFromShop() {
           });
         }
         
+        // Rebuild the last shop document so it shows the stock that came back
+        const docs = appState.documents || [];
+        if (docs.length > 0) {
+          const prevDoc = docs[docs.length - 1];
+          const shopItems = buildDocumentItems();
+          const deltaMap = {};
+          for (const ret of returns) {
+            if (!deltaMap[ret.name]) deltaMap[ret.name] = { name: ret.name, price: ret.price, qty: 0, value: 0 };
+            deltaMap[ret.name].qty -= ret.qty;
+            deltaMap[ret.name].value -= ret.qty * ret.price;
+          }
+          const deltaList = Object.values(deltaMap).sort((a, b) => a.name.localeCompare(b.name));
+          docs[docs.length - 1] = {
+            ...prevDoc,
+            items: shopItems,
+            totalCount: shopItems.reduce((s, i) => s + i.qty, 0),
+            history: [...(prevDoc.history || []), {
+              date: new Date().toISOString(),
+              items: deltaList,
+              note: 'Povrat u skladište'
+            }]
+          };
+        }
+
         saveStateDebounced();
         renderAll();
         renderShopInventory();
@@ -8463,57 +8468,125 @@ function getProductPath(productId) {
 // ── Season Management ────────────────────────────────────────────
 
 function buildSeasonData(startDate, endDate) {
-  // Calculate report data for a given date range across all products
+  // Category-level season report. Transfers and returns reference shop
+  // categories (shopCategory) rather than product IDs, so the report is
+  // aggregated per category folder; the rows sum up the shop totals.
   const seasonStart = new Date(startDate);
+  const seasonEnd = endDate ? new Date(endDate) : new Date();
+  const inSeason = (value) => {
+    const d = new Date(value || 0);
+    return !isNaN(d.getTime()) && d >= seasonStart && d <= seasonEnd;
+  };
+
   const data = [];
-  
-  for (const [id, p] of Object.entries(appState.products || {})) {
-    if (!p) continue;
-    
-    let producedBefore = 0, producedDuring = 0, transferred = 0, returned = 0;
-    const log = appState.productionLog || [];
-    const tLog = appState.transferLog || [];
-    const rLog = appState.returnLog || [];
-    
-    for (const entry of log) {
-      if (entry.productId !== id || Number(entry.delta) <= 0) continue;
+  const countedProductIds = new Set();
+  const categories = getAllCategoriesForEdit();
+
+  const productionFor = (productIds) => {
+    let producedBefore = 0, producedDuring = 0;
+    const ids = new Set(productIds);
+    for (const entry of (appState.productionLog || [])) {
+      if (!ids.has(entry.productId) || Number(entry.delta) <= 0) continue;
       if (entry.eventType !== 'manual_add' && entry.eventType !== 'onsite_production') continue;
       const d = new Date(entry.ts || entry.date || 0);
       if (isNaN(d.getTime())) continue;
       if (d < seasonStart) producedBefore += Number(entry.delta);
-      else producedDuring += Number(entry.delta);
+      else if (d <= seasonEnd) producedDuring += Number(entry.delta);
     }
-    
-    for (const t of tLog) {
+    return { producedBefore, producedDuring };
+  };
+
+  for (const cat of categories) {
+    const productIds = cat.productIds || [];
+    for (const pid of productIds) countedProductIds.add(pid);
+    const prod = productionFor(productIds);
+
+    let transferred = 0, onsite = 0, returned = 0;
+    for (const t of (appState.transferLog || [])) {
       if (!t.masterConfirmDate) continue;
+      if (!inSeason(t.masterConfirmDate || t.date)) continue;
       for (const item of (t.items || [])) {
-        if (item.productId === id) transferred += item.qty;
+        if (resolveShopCategoryName(item) === cat.name) transferred += Number(item.qty || 0);
       }
     }
-    
-    const productCatIds = new Set();
-    for (const t of tLog) {
-      if (!t.masterConfirmDate) continue;
-      for (const item of (t.items || [])) {
-        if (item.productId === id && item.shopCategory) productCatIds.add(item.shopCategory);
+    for (const o of (appState.onSiteProduction || [])) {
+      if (!o.addedToShop) continue;
+      if (!inSeason(o.date)) continue;
+      for (const item of (o.items || [])) {
+        if (resolveShopCategoryName(item) === cat.name) onsite += Number(item.qty || 0);
       }
     }
-    
-    for (const r of rLog) {
+    for (const r of (appState.returnLog || [])) {
+      if (!inSeason(r.date)) continue;
       for (const item of (r.items || [])) {
-        if (item.shopCategory && productCatIds.has(item.shopCategory)) returned += item.qty;
+        if (resolveShopCategoryName(item) === cat.name) returned += Number(item.qty || 0);
       }
     }
-    
-    const currentQty = Number(p.quantity || 0);
-    const sold = transferred - returned;
-    if (sold === 0 && transferred === 0 && producedBefore === 0 && producedDuring === 0) continue;
-    
+
+    let warehouseQty = 0;
+    for (const pid of productIds) {
+      const p = appState.products[pid];
+      if (p) warehouseQty += Number(p.quantity || 0);
+    }
+    const inShop = calcCategoryShopQty(cat.name);
+    const currentQty = Math.max(0, warehouseQty - inShop);
+    const sold = transferred + onsite - returned;
+
+    if (transferred === 0 && onsite === 0 && returned === 0 && prod.producedBefore === 0 && prod.producedDuring === 0) continue;
+
     data.push({
-      productId: id, productName: p.name, productPath: getProductPath(id), price: Number(p.price || 0),
-      producedBefore, producedDuring, transferred, returned, sold, currentQty
+      productId: null,
+      productName: cat.name,
+      productPath: productIds.length ? getProductPath(productIds[0]) : '',
+      price: Number(cat.price || 0),
+      producedBefore: prod.producedBefore,
+      producedDuring: prod.producedDuring,
+      transferred,
+      onsite,
+      returned,
+      sold,
+      currentQty
     });
   }
+
+  // Fallback rows: products outside any priced category (independent folders
+  // are internal material stock and stay out of the business report).
+  for (const [id, p] of Object.entries(appState.products || {})) {
+    if (!p || countedProductIds.has(id)) continue;
+    if (isProductInIndependentFolder(id)) continue;
+    const prod = productionFor([id]);
+    let transferred = 0, returned = 0;
+    for (const t of (appState.transferLog || [])) {
+      if (!t.masterConfirmDate) continue;
+      if (!inSeason(t.masterConfirmDate || t.date)) continue;
+      for (const item of (t.items || [])) {
+        if (item.productId === id) transferred += Number(item.qty || 0);
+      }
+    }
+    for (const r of (appState.returnLog || [])) {
+      if (!inSeason(r.date)) continue;
+      for (const item of (r.items || [])) {
+        if (item.productId === id) returned += Number(item.qty || 0);
+      }
+    }
+    const sold = transferred - returned;
+    if (transferred === 0 && prod.producedBefore === 0 && prod.producedDuring === 0) continue;
+    data.push({
+      productId: id,
+      productName: p.name,
+      productPath: getProductPath(id),
+      price: Number(p.price || 0),
+      producedBefore: prod.producedBefore,
+      producedDuring: prod.producedDuring,
+      transferred,
+      onsite: 0,
+      returned,
+      sold,
+      currentQty: Number(p.quantity || 0)
+    });
+  }
+
+  data.sort((a, b) => String(a.productName || '').localeCompare(String(b.productName || '')));
   return data;
 }
 
@@ -8561,6 +8634,7 @@ function renderSeasonReport(title, data, isArchived) {
           <span>Proizvedeno prije sezone:</span><span style="text-align:right;font-weight:600;">${d.producedBefore} kom</span>
           <span>+ Proizvedeno u sezoni:</span><span style="text-align:right;font-weight:600;color:#16a34a;">+${d.producedDuring} kom</span>
           <span>- Preneseno u prodaju:</span><span style="text-align:right;font-weight:600;color:#dc2626;">-${d.transferred} kom</span>
+          ${(d.onsite || 0) > 0 ? '<span>+ Proizvedeno na licu mjesta:</span><span style="text-align:right;font-weight:600;color:#16a34a;">+' + d.onsite + ' kom</span>' : ''}
           <span>+ Vra\u0107eno iz prodaje:</span><span style="text-align:right;font-weight:600;color:#16a34a;">+${d.returned} kom</span>
           <span style="border-top:1px solid #d1d5db;padding-top:4px;font-weight:700;">= Prodano (izra\u010dunato):</span><span style="text-align:right;border-top:1px solid #d1d5db;padding-top:4px;font-weight:700;color:#2563eb;">${d.sold} kom</span>
           <span style="padding-top:2px;">Trenutno u skladi\u0161tu:</span><span style="text-align:right;font-weight:600;padding-top:2px;">${d.currentQty} kom</span>
@@ -8586,15 +8660,34 @@ function renderSeasonReport(title, data, isArchived) {
 function archiveCurrentSeason() {
   const set = appState.settings || {};
   if (!set.endDate) return;
-  const year = new Date(set.endDate).getFullYear();
-  if (isNaN(year)) return;
-  // Check if already archived
-  if ((appState.savedSeasons || []).some(s => s.year === year)) return;
-  
   const seasonStart = new Date(set.endDate);
-  const data = buildSeasonData(seasonStart, new Date().toISOString());
+  if (isNaN(seasonStart.getTime())) return;
+
+  // Archive under the year the season is being closed (not its start year),
+  // so closing in December and starting a new season does not collide.
+  const year = new Date().getFullYear();
+  const alreadyArchived = (appState.savedSeasons || []).some(s =>
+    s.seasonStart ? s.seasonStart === set.endDate : s.year === year
+  );
+  if (alreadyArchived) return;
+
+  const nowIso = new Date().toISOString();
+  const data = buildSeasonData(seasonStart, nowIso);
+  // Only archive a season that actually had activity (transfers, returns,
+  // on-site production or in-season production). A freshly started season
+  // consists only of "produced before" rows and stays open.
+  const hasActivity = data.some(d => (d.transferred || 0) + (d.onsite || 0) + (d.returned || 0) + (d.producedDuring || 0) > 0);
+  if (!hasActivity) return;
   appState.savedSeasons = appState.savedSeasons || [];
-  appState.savedSeasons.push({ id: uuid(), year, date: new Date().toISOString(), data });
+  appState.savedSeasons.push({
+    id: uuid(),
+    year,
+    seasonStart: set.endDate,
+    from: seasonStart.toISOString(),
+    to: nowIso,
+    date: nowIso,
+    data
+  });
   saveStateDebounced();
 }
 
@@ -8633,7 +8726,8 @@ function openSeasonReports() {
     for (const s of saved) {
       const btn = document.createElement('button');
       btn.style.cssText = 'width:100%;padding:12px;border-radius:10px;border:1px solid #e5e7eb;background:#ffffff;color:#374151;font-weight:600;font-size:14px;cursor:pointer;text-align:left;';
-      btn.innerHTML = `\uD83D\uDCC1  Sezona ${s.year}`;
+      const archRange = (s.from && s.to) ? ` (${formatDateHR(new Date(s.from))} - ${formatDateHR(new Date(s.to))})` : '';
+      btn.innerHTML = `\uD83D\uDCC1  Sezona ${s.year}${escapeHtml(archRange)}`;
       btn.addEventListener('click', () => renderSeasonReport(`Sezona ${s.year}`, s.data, true));
       body.appendChild(btn);
     }
@@ -8674,10 +8768,13 @@ function showEndSeasonReport() {
   const seasonStart = new Date(set.endDate);
   const year = seasonStart.getFullYear();
   const data = buildSeasonData(seasonStart, new Date().toISOString());
+  const inventoryNow = calculateShopInventory();
+  const shopQtyNow = Object.values(inventoryNow.byGroup).reduce((s, g) => s + g.items.reduce((x, i) => x + Number(i.qty || 0), 0), 0);
   
   // Totals
   const totalVal = data.reduce((s, d) => s + d.producedDuring * d.price + d.producedBefore * d.price, 0);
   const totalTransferred = data.reduce((s, d) => s + d.transferred, 0);
+  const totalOnsite = data.reduce((s, d) => s + (d.onsite || 0), 0);
   const totalReturned = data.reduce((s, d) => s + d.returned, 0);
   const totalSoldQty = data.reduce((s, d) => s + d.sold, 0);
   const totalSoldVal = data.reduce((s, d) => s + d.sold * d.price, 0);
@@ -8696,6 +8793,7 @@ function showEndSeasonReport() {
         <span>+ Proizvedeno u sezoni:</span><span style="text-align:right;font-weight:600;color:#16a34a;">+${formatCurrency(totalDuring)}</span>
         <span style="border-top:1px solid #d1d5db;padding-top:4px;font-weight:700;">= Ukupno proizvedeno:</span><span style="text-align:right;border-top:1px solid #d1d5db;padding-top:4px;font-weight:700;">${formatCurrency(totalVal)}</span>
         <span>- Preneseno u prodaju:</span><span style="text-align:right;font-weight:600;color:#dc2626;">-${totalTransferred} kom</span>
+        <span>+ Proizvedeno na licu mjesta:</span><span style="text-align:right;font-weight:600;color:#16a34a;">+${totalOnsite} kom</span>
         <span>+ Vra\u0107eno iz prodaje:</span><span style="text-align:right;font-weight:600;color:#16a34a;">+${totalReturned} kom</span>
         <span style="border-top:1px solid #d1d5db;padding-top:4px;font-weight:700;color:#2563eb;">= Prodano:</span><span style="text-align:right;border-top:1px solid #d1d5db;padding-top:4px;font-weight:700;color:#2563eb;">${totalSoldQty} kom (${formatCurrency(totalSoldVal)})</span>
       </div>
@@ -8707,7 +8805,8 @@ function showEndSeasonReport() {
   endBtn.style.cssText = 'width:100%;padding:12px;border-radius:10px;border:1px solid #dc2626;background:#fef2f2;color:#dc2626;font-weight:700;font-size:15px;cursor:pointer;';
   endBtn.textContent = 'Zavr\u0161i sezonu i arhiviraj';
   endBtn.addEventListener('click', () => {
-    if (!confirm(`Jeste li sigurni da \u017Eelite zavr\u0161iti sezonu ${year}?`)) return;
+    const shopWarn = shopQtyNow > 0 ? ('\n\nU prodaji je još ' + shopQtyNow + ' kom. Ako to nije vraćeno, računat će se kao prodano.') : '';
+    if (!confirm('Jeste li sigurni da želite završiti sezonu ' + year + '?' + shopWarn)) return;
     // Archive current season
     archiveCurrentSeason();
     // Start new season: set new endDate to today
@@ -8732,6 +8831,12 @@ function showEndSeasonReport() {
     <span style="color:#6b7280;font-size:12px;">(prelazi u novu sezonu)</span>
   `;
   body.appendChild(stockDiv);
+  if (shopQtyNow > 0) {
+    const warnDiv = document.createElement('div');
+    warnDiv.style.cssText = 'background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:8px 12px;font-size:13px;color:#9a3412;';
+    warnDiv.textContent = 'U prodaji je još ' + shopQtyNow + ' kom. Za točan obračun prvo obavite povrat neprodanih proizvoda.';
+    body.appendChild(warnDiv);
+  }
   
   // Product list (same style as renderSeasonReport)
   const searchInput = document.createElement('input');
