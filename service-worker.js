@@ -1,5 +1,5 @@
 /* Improved offline cache with network-first for app shell */
-const CACHE_NAME = 'app-cache-v35';
+const CACHE_NAME = 'app-cache-v36';
 const ASSETS = [
   './',
   './index.html',

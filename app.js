@@ -8292,7 +8292,6 @@ function openDocumentEditor(doc, docTitle) {
           pickerBody.style.cssText = 'display:grid;gap:4px;max-height:50vh;overflow:auto;';
           pickerBody.innerHTML = `<div style="font-size:13px;color:#6b7280;padding:4px 0;">Odaberite varijaciju za uklanjanje:</div>`;
           for (const p of products) {
-            if (Number(p.quantity || 0) <= 0) continue;
             const pRow = document.createElement('div');
             pRow.style.cssText = 'display:flex;align-items:center;gap:8px;padding:6px 10px;cursor:pointer;border-radius:6px;';
             pRow.innerHTML = `<span style="flex:1;font-size:13px;">${escapeHtml(p.name)}</span><span style="color:#c2410c;font-size:12px;">${Number(p.quantity || 0)} kom</span>`;
@@ -8301,6 +8300,7 @@ function openDocumentEditor(doc, docTitle) {
             pRow.addEventListener('click', () => {
               closeModal();
               doRemove(doc, item, idx, p, 1);
+              openDocumentEditor(doc, docTitle);
             });
             pickerBody.appendChild(pRow);
           }
@@ -8373,17 +8373,32 @@ function openDocumentEditor(doc, docTitle) {
     }
     doc.totalCount = (doc.items || []).reduce((s, i) => s + (i.qty || 0), 0);
 
-    // Reduce matching transfer log item
-    const tLog = appState.transferLog || [];
-    for (const t of tLog) {
-      if (t.documentId === doc.id) {
-        const tItem = (t.items || []).find(it => it.shopCategory === item.name);
-        if (tItem) {
-          tItem.qty = Math.max(0, (tItem.qty || 0) - count);
-        }
-        break;
+    // Remove the same quantity from every shop source (confirmed transfers,
+    // then on-site production) so it disappears everywhere, as if it never existed.
+    let remaining = count;
+    const resolveShopCatName = (entryItem) => {
+      if (!entryItem.shopCategory || entryItem.shopCategory.indexOf('-') > 0) {
+        const prod = appState.products[entryItem.productId];
+        if (!prod) return null;
+        return getProductParentFolder(entryItem.productId)?.name || null;
       }
-    }
+      return entryItem.shopCategory;
+    };
+    const consumeFromEntries = (entries) => {
+      for (const entry of entries) {
+        if (remaining <= 0) break;
+        for (const entryItem of (entry.items || [])) {
+          if (remaining <= 0) break;
+          if ((entryItem.qty || 0) <= 0) continue;
+          if (resolveShopCatName(entryItem) !== item.name) continue;
+          const take = Math.min(entryItem.qty, remaining);
+          entryItem.qty -= take;
+          remaining -= take;
+        }
+      }
+    };
+    consumeFromEntries((appState.transferLog || []).filter(t => t.masterConfirmDate));
+    consumeFromEntries((appState.onSiteProduction || []).filter(o => o.addedToShop));
 
     // Record event
     const prodName = product?.name || item.name;
@@ -8401,6 +8416,8 @@ function openDocumentEditor(doc, docTitle) {
 
     saveStateDebounced();
     renderItems();
+    renderAll();
+    renderShopInventory();
     showToast(`Uklonjeno: ${count} x ${prodName}`);
   }
 
